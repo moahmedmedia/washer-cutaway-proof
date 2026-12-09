@@ -173,6 +173,15 @@ sc = bpy.context.scene
 for _o in list(bpy.data.objects):
     bpy.data.objects.remove(_o, do_unlink=True)
 print('SCENE cleared, objects now', len(bpy.data.objects))
+# WHY the render resolution is set HERE and not at the bottom with the other render
+# settings: the camera solver measures the band with world_to_camera_view, which reads the
+# scene's resolution and aspect. Set at the bottom, every camera was solved against the
+# default 1920x1080 landscape aspect while the film renders portrait, so every "40 percent
+# of frame" was measured against the wrong frame and the subject came out about 1.8x
+# smaller on screen than the band claimed.
+sc.render.resolution_x = RX
+sc.render.resolution_y = RY
+print('ASPECT solve uses %dx%d' % (RX, RY))
 
 # ---------------------------------------------------------------- dimensions
 BODY_X, BODY_Y, BODY_Z = 0.048, 0.024, 0.042
@@ -659,7 +668,14 @@ def solve_cam(cam, objs, want=0.40):
 
 for _nm, _az, _el, _lens, _du, _kind in SHOTS:
     _objs = _fit_objs(_kind)
-    solve_cam(bpy.data.objects[_nm], _objs, 0.34 if _nm in ('s01_wide', 's05_bores') else 0.40)
+    # WHY per-shot fit targets: with the aspect bug fixed, a 0.40 fit puts the mechanism at
+    # 40 percent of frame height, and the body is twice the mechanism's height, so every
+    # wide shot cropped the shackle. The band is a ceiling and a floor (0.30..0.70), not a
+    # target, so the wides are fitted to sit inside it at about 0.22 and keep the object
+    # whole. Shot 12 is the one that wants the tight framing, because cropping the lifted
+    # shackle at the top edge is what removes the floating leg entirely.
+    _want = 0.40 if _nm == 's12_orbit' else (0.19 if _nm in ('s01_wide', 's05_bores') else 0.22)
+    solve_cam(bpy.data.objects[_nm], _objs, _want)
     _lo, _hi = _span(bpy.data.objects[_nm], _objs)
     _c = bpy.data.objects[_nm]
     print('CAMFIT %s y %.2f..%.2f dist=%.4f z=%.4f' % (_nm, _lo, _hi,
