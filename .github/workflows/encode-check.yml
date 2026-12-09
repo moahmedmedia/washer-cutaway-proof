@@ -1,0 +1,52 @@
+name: encode-check
+
+# WHY this workflow exists: on run 48365701143 all four render chunks succeeded and the
+# encode job died on "ffmpeg: command not found". A stitch step that only ever runs at
+# the end of a five-hour render is a step nobody has tested. This runs the same stitch
+# against a known set of segment artifacts, in two minutes, so the encode is proven
+# before it is trusted inside a full render.
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: 'Run id to pull the seg-* artifacts from'
+        default: '48365701143'
+
+jobs:
+  encode:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Install ffmpeg
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg
+          ffmpeg -version | head -1
+
+      - name: Collect the four segments
+        uses: actions/download-artifact@v4
+        with:
+          pattern: seg-*
+          merge-multiple: true
+          path: segs
+          run-id: ${{ github.event.inputs.run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Concatenate and report
+        run: |
+          cd segs
+          ls -la
+          for i in 0 1 2 3; do echo "file 'seg_$i.mp4'" >> list.txt; done
+          ffmpeg -y -f concat -safe 0 -i list.txt -c copy washer_proof_10s_1080x1920.mp4
+          echo "--- report ---"
+          ffprobe -v error -count_frames -show_entries stream=width,height,r_frame_rate,nb_read_frames \
+            -show_entries format=duration,size washer_proof_10s_1080x1920.mp4
+          sha256sum washer_proof_10s_1080x1920.mp4
+          stat -c '%n %s bytes' washer_proof_10s_1080x1920.mp4
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: encode-check-output
+          path: segs/washer_proof_10s_1080x1920.mp4
+          retention-days: 3
