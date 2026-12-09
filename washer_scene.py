@@ -497,9 +497,13 @@ if not USE_CLOTH:
   # small wobble on its own phase so they do not move as one welded block.
   GARMENTS = (
       # radius, angle deg, y, (w, d, h), cloth material index
-      (0.132, 25.0, -0.050, (0.150, 0.105, 0.052), 1),
-      (0.138, 145.0, 0.030, (0.120, 0.090, 0.045), 2),
-      (0.130, 265.0, -0.012, (0.165, 0.115, 0.058), 0),
+      # WHY near the mouth and off the wall: at r = 0.13 the front lip of the drum
+      # occluded every garment from the shot cameras (measured at frame 70: the sight
+      # line to the garment passed within 1 mm of the drum rim). Near the mouth and
+      # inside r = 0.10 they sit clear in the opening.
+      (0.098, 20.0, -0.100, (0.170, 0.120, 0.055), 1),
+      (0.104, 150.0, -0.055, (0.130, 0.100, 0.048), 2),
+      (0.092, 265.0, -0.112, (0.180, 0.130, 0.060), 0),
   )
   for i, (r, ang, y, size, ci) in enumerate(GARMENTS):
       a = math.radians(ang)
@@ -507,7 +511,9 @@ if not USE_CLOTH:
       bpy.ops.mesh.primitive_cube_add(size=1.0, location=c)
       o = bpy.context.object
       o.name = 'garment%d' % i
-      o.scale = (size[0] * 0.5, size[1] * 0.5, size[2] * 0.5)
+      # WHY not size * 0.5: a size=1 cube already has an edge of 1, so halving it
+      # again rendered every garment at half the intended size.
+      o.scale = (size[0], size[1], size[2])
       bpy.ops.object.transform_apply(location=False, rotation=False, scale=True)
       bev = o.modifiers.new('bev', 'BEVEL')
       bev.width = 0.014
@@ -739,13 +745,13 @@ cu.materials.append(M_STREAM)
 bpy.ops.object.light_add(type='POINT', location=(DC.x, DC.y - 0.02, DC.z + 0.05))
 pl = bpy.context.object
 pl.name = 'drum_light'
-pl.data.energy = 9.0
+pl.data.energy = 5.0
 pl.data.shadow_soft_size = 0.06
 pl.data.use_shadow = False
 bpy.ops.object.light_add(type='POINT', location=(DC.x, DC.y + 0.07, DC.z - 0.05))
 pf = bpy.context.object
 pf.name = 'drum_fill'
-pf.data.energy = 5.0
+pf.data.energy = 2.5
 pf.data.shadow_soft_size = 0.10
 pf.data.use_shadow = False
 
@@ -1090,6 +1096,24 @@ if A.probe_near == 5:
             print('GAR f%03d garment%d c=(%.3f,%.3f,%.3f) hide=%s r=%.3f' % (
                 f, i, ctr.x, ctr.y, ctr.z, o.hide_render,
                 math.hypot(ctr.x - DC.x, ctr.z - DC.z)))
+    sys.exit(0)
+
+if A.probe_near == 6:
+    from mathutils import Vector
+    from bpy_extras.object_utils import world_to_camera_view as w2c
+    for f in (20, 70, 230):
+        sc.frame_set(f)
+        cam = sc.camera
+        print('PRJ frame %d cam=%s' % (f, cam.name))
+        for nm in ('garment0', 'garment1', 'garment2', 'water_surface', 'drum_back'):
+            o = bpy.data.objects.get(nm)
+            if not o:
+                print('PRJ %s MISSING' % nm); continue
+            bb = [o.matrix_world @ Vector(c) for c in o.bound_box]
+            ctr = sum(bb, Vector()) / 8.0
+            pr = w2c(sc, cam, ctr)
+            print('PRJ %-14s ndc x=%.2f y=%.2f depth=%.2f dims=%s' % (
+                nm, pr.x, pr.y, pr.z, tuple(round(v, 3) for v in o.dimensions)))
     sys.exit(0)
 
 if A.probe_water:
