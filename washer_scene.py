@@ -246,7 +246,11 @@ M_STEEL = mat('drum', (0.50, 0.54, 0.60), rough=0.52, metal=0.65)
 M_STEEL2 = mat('steel2', (0.62, 0.64, 0.68), rough=0.24, metal=1.0)
 M_RUBBER = mat('rubber', (0.045, 0.048, 0.055), rough=0.75)
 M_GLASS = mat('glass', (0.80, 0.90, 0.95), rough=0.05, trans=0.0, alpha=0.10)
-M_WATER = mat('water', (0.01, 0.15, 0.28), rough=0.06, trans=0.30, ior=1.33)
+# WHY a coat layer: the water was reading as a matte blue solid because a Principled
+# surface at this roughness only picks up a broad sheen from a point lamp. A clear-coat
+# on top gives a tight specular streak that slides across the surface as it tilts, and
+# that moving streak is what reads as liquid at phone size.
+M_WATER = mat('water', (0.01, 0.15, 0.28), rough=0.02, trans=0.26, ior=1.33, coat=0.85)
 M_STREAM = mat('stream', (0.55, 0.80, 0.95), rough=0.08, trans=0.0, alpha=0.62)
 M_MOTOR = mat('motor', (0.16, 0.17, 0.19), rough=0.35, metal=0.85)
 M_BELT = mat('belt', (0.07, 0.07, 0.08), rough=0.7)
@@ -349,7 +353,11 @@ finish(bellows, 0.0, smooth=True)
 bezel = torus('bezel', (DC.x, -HY + 0.004, DC.z), 0.252, 0.020, M_STEEL2)
 glass = cyl('glass', (DC.x, -HY + 0.012, DC.z), 0.238, 0.008, M_GLASS, axis='Y', verts=64, bev=0.0)
 # inner drum front lip
-lip = torus('lip', (DC.x, DY0, DC.z), DR, 0.013, M_STEEL2, maj_seg=64, min_seg=12)
+# WHY the drum lip is not M_STEEL2: a polished chrome torus sitting right on the mouth
+# caught the interior lamp and drew a bright ring around the bore, which pulled the eye
+# off the centre and flattened the water. Darker and rougher so it reads as an edge.
+M_LIP = mat('lip', (0.26, 0.28, 0.31), rough=0.55, metal=0.75)
+lip = torus('lip', (DC.x, DY0, DC.z), DR, 0.013, M_LIP, maj_seg=64, min_seg=12)
 
 # ---------------------------------------------------------------- drum assembly
 drum_root = bpy.data.objects.new('drum_root', None)
@@ -523,8 +531,19 @@ if not USE_CLOTH:
       bev.width = 0.014
       bev.segments = 3
       sub = o.modifiers.new('sub', 'SUBSURF')
-      sub.levels = 1
-      sub.render_levels = 2
+      sub.levels = 2
+      sub.render_levels = 3
+      # WHY a displace after the subsurf: a beveled box has a dead-straight silhouette
+      # and a flat face, which is exactly why the garments read as slabs. A low-frequency
+      # lump gives the outline a wobble and the face a soft break, so it reads as a folded
+      # bundle of cloth rather than a block, without a cloth sim.
+      _ct = bpy.data.textures.new('garment_lump%d' % i, 'CLOUDS')
+      _ct.noise_scale = 0.055 + 0.012 * i
+      _ct.noise_depth = 2
+      _gd = o.modifiers.new('lump', 'DISPLACE')
+      _gd.texture = _ct
+      _gd.strength = 0.016
+      _gd.mid_level = 0.5
       o.data.materials.append(CLOTH[ci])
       finish(o, 0.0)
       # lay the flat face against the drum wall: local X along the tangent
@@ -601,20 +620,20 @@ def build_water():
     surf_idx = [k * n + i for k in (0, 1) for i in range(NA + 1, n)]
     vg.add(surf_idx, 1.0, 'REPLACE')
     _rt = bpy.data.textures.new('ripple', 'CLOUDS')
-    _rt.noise_scale = 0.045
+    _rt.noise_scale = 0.038
     _rt.noise_depth = 2
     _dm = ob.modifiers.new('disp', 'DISPLACE')
     _dm.texture = _rt
     _dm.texture_coords = 'OBJECT'
-    _dm.strength = 0.010
+    _dm.strength = 0.019
     _dm.mid_level = 0.5
     _dm.vertex_group = 'surf'
     ripple_null = bpy.data.objects.new('ripple_null', None)
     bpy.context.collection.objects.link(ripple_null)
     ripple_null.location = (DC.x, DC.y, DC.z)
     _dm.texture_coords_object = ripple_null
-    for f, v in ((1, 0.0), (F_END, 3.2)):
-        ripple_null.location = (DC.x + v * 0.04, DC.y, DC.z + v * 0.03)
+    for f, v in ((1, 0.0), (F_END, 5.0)):
+        ripple_null.location = (DC.x + v * 0.035, DC.y, DC.z + v * 0.026)
         ripple_null.keyframe_insert('location', frame=f)
     return finish(ob, 0.0, smooth=True)
 
@@ -735,19 +754,22 @@ def belt_mesh():
 belt = belt_mesh()
 
 # ---------------------------------------------------------------- water pipe + stream
-pipe = cyl('nozzle', (0.02, -0.10, 0.700), 0.016, 0.08, M_STEEL2, axis='Z', verts=24)
+# WHY the inlet is off-centre and thin: at 15 mm radius running down the axis of the
+# bore, the jet read as a pale stick with a hard vertical edge through the middle of the
+# frame, competing with the water. Thin it and move it left so the centre stays clear.
+pipe = cyl('nozzle', (-0.062, -0.10, 0.700), 0.009, 0.07, M_STEEL2, axis='Z', verts=20)
 cu = bpy.data.curves.new('stream', 'CURVE')
 cu.dimensions = '3D'
 cu.resolution_u = 12
-cu.bevel_depth = 0.015
+cu.bevel_depth = 0.006
 cu.bevel_resolution = 3
 cu.use_fill_caps = True
 cu.bevel_factor_mapping_end = 'SPLINE'
 sp = cu.splines.new('BEZIER')
 sp.bezier_points.add(2)
-for bp, co in zip(sp.bezier_points, [(0.02, -0.10, 0.662),
-                                     (0.01, -0.085, 0.52),
-                                     (0.0, -0.06, WATER_Z + 0.02)]):
+for bp, co in zip(sp.bezier_points, [(-0.062, -0.10, 0.665),
+                                     (-0.070, -0.082, 0.53),
+                                     (-0.055, -0.062, WATER_Z + 0.02)]):
     bp.co = co
     bp.handle_left_type = 'AUTO'
     bp.handle_right_type = 'AUTO'
@@ -768,6 +790,15 @@ pf.name = 'drum_fill'
 pf.data.energy = 2.5
 pf.data.shadow_soft_size = 0.10
 pf.data.use_shadow = False
+# WHY a third interior light: the specular streak on the water has to survive the whole
+# clip, not just the frame I happened to look at, and a small dedicated lamp above the
+# waterline keeps a highlight on the surface from every camera in the shot list.
+bpy.ops.object.light_add(type='POINT', location=(DC.x - 0.04, DC.y - 0.06, DC.z + 0.165))
+pg = bpy.context.object
+pg.name = 'water_glint'
+pg.data.energy = 3.5
+pg.data.shadow_soft_size = 0.02
+pg.data.use_shadow = False
 
 # ---------------------------------------------------------------- floor
 bpy.ops.mesh.primitive_plane_add(size=24, location=(0, 0, 0))

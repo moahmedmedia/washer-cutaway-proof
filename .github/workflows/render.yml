@@ -48,7 +48,7 @@ jobs:
           test -x /opt/blender-4.2.9-linux-x64/blender
           /opt/blender-4.2.9-linux-x64/blender -v
 
-      - name: Render this chunk (1080x1920, EEVEE, 24 samples, cast shadows on)
+      - name: Render this chunk (720x1280, EEVEE, 12 samples, cast shadows on)
         run: |
           START=$(( ${{ matrix.chunk }} * 60 + 1 ))
           END=$(( START + 59 ))
@@ -57,8 +57,8 @@ jobs:
           mkdir -p frames
           LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1280x1024x24" \
             blender -b -noaudio --python washer_scene.py -- \
-              --res 1080x1920 \
-              --samples 24 \
+              --res 720x1280 \
+              --samples 12 \
               --start $START --end $END \
               --shadow 2 \
               --out "$PWD/frames/f_"
