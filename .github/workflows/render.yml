@@ -23,7 +23,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            xvfb libgl1-mesa-dri libglx-mesa0 libegl-mesa0 \
+            xvfb libgl1 libegl1 libglx0 libgl1-mesa-dri libglx-mesa0 libegl-mesa0 \
+            libgles2 libsm6 libice6 libxkbcommon0 libxrandr2 libxinerama1 libxcursor1 \
             libxi6 libxxf86vm1 libxfixes3 libxrender1 libgomp1 ffmpeg
           curl -sSL -o /tmp/blender.tar.xz \
             https://download.blender.org/release/Blender4.2/blender-4.2.9-linux-x64.tar.xz
