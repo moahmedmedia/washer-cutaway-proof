@@ -101,11 +101,18 @@ def box(name, loc, size, material, bev=0.0006, sm=False):
         smooth(ob)
     return ob
 
-def boolean_cut(ob, cutter):
+def boolean_cut(ob, cutter, mat=None):
+    # mat: hand the cutter a material and its new faces take it, which is how the
+    # interior channels get their own value without guessing face indices later.
+    if mat is not None:
+        cutter.data.materials.clear()
+        cutter.data.materials.append(mat)
     m = ob.modifiers.new('cut', 'BOOLEAN')
     m.operation = 'DIFFERENCE'
     m.object = cutter
     m.solver = 'EXACT'
+    if mat is not None:
+        m.material_mode = 'TRANSFER'
     bpy.context.view_layer.objects.active = ob
     bpy.ops.object.modifier_apply(modifier='cut')
     return ob
@@ -139,16 +146,33 @@ def cut_with_box(ob, loc, size, rot=(0, 0, 0)):
     return ob
 
 # ---------------------------------------------------------------- materials
-M_BRASS = mat('brass', (0.74, 0.55, 0.22), rough=0.28, metal=1.0)
-M_BRASS_CUT = mat('brass_cut', (0.58, 0.42, 0.17), rough=0.42, metal=1.0)
+# WHY rough 0.30 and not 0.22: at 0.22 every flat brass face returned the softbox
+# as a near-white sheet. Slightly rougher spreads the highlight so the faces read as
+# brass with a sheen instead of white plastic panels.
+M_BRASS = mat('brass', (0.86, 0.62, 0.24), rough=0.30, metal=1.0)
+# WHY the cut face is a flat non-metal colour and not a darker brass: the section is the
+# film's signature. A metal cut face takes its value from whatever it reflects, so it
+# came out as a streaky brown gradient with smears. A flat, matte, clearly-different
+# colour says "this was deliberately opened" and holds still under any camera.
+# WHY mid-tone and not near-black: at 0.030 the section read as a hole rather than a
+# surface. A cutaway reads when the shell, the slice and the internals are three clearly
+# different values; the slice has to sit between the brass and the shadow.
+M_BRASS_CUT = mat('brass_cut', (0.078, 0.074, 0.070), rough=0.92, metal=0.0)
+# WHY the interior brass is its own darker, less saturated material: with the chamber
+# walls on the same gold as the shell, the eye cannot tell what was cut from what is
+# inside - it reads as a gold box with a void and gold strips floating in it.
+M_BRASS_IN = mat('brass_in', (0.300, 0.225, 0.115), rough=0.42, metal=1.0)
 M_STEEL = mat('steel', (0.70, 0.71, 0.73), rough=0.22, metal=1.0)
 M_STEEL_DARK = mat('steel_dark', (0.42, 0.43, 0.45), rough=0.30, metal=1.0)
 M_PIN = mat('pin', (0.84, 0.78, 0.60), rough=0.16, metal=1.0)
 M_KEY = mat('key', (0.66, 0.60, 0.46), rough=0.24, metal=1.0)
 M_SPRING = mat('spring', (0.52, 0.53, 0.55), rough=0.28, metal=1.0)
-M_BENCH = mat('bench', (0.10, 0.11, 0.13), rough=0.6)
+M_BENCH = mat('bench', (0.045, 0.048, 0.055), rough=0.42, metal=0.0)
 
 sc = bpy.context.scene
+for _o in list(bpy.data.objects):
+    bpy.data.objects.remove(_o, do_unlink=True)
+print('SCENE cleared, objects now', len(bpy.data.objects))
 
 # ---------------------------------------------------------------- dimensions
 BODY_X, BODY_Y, BODY_Z = 0.048, 0.024, 0.042
@@ -167,7 +191,7 @@ body = box('body', (0, 0, 0), (BODY_X, BODY_Y, BODY_Z), M_BRASS, bev=0.0035, sm=
 bpy.ops.mesh.primitive_cylinder_add(vertices=48, radius=PLUG_R + 0.0004, depth=BODY_Y + 0.02,
                                     location=(0, 0, 0), rotation=(math.pi / 2, 0, 0))
 bore = bpy.context.object
-boolean_cut(body, bore)
+boolean_cut(body, bore, mat=M_BRASS_IN)
 bpy.data.objects.remove(bore, do_unlink=True)
 
 # WHY a wedge and not a flat slice: a single flat cut hides the far bolt. A wedge taken
@@ -177,14 +201,6 @@ bpy.data.objects.remove(bore, do_unlink=True)
 # the only section that shows all five stacks at once is the plane through their axes.
 # A wedge at an angle cut across the row and showed one pin at best.
 cut_with_plane(body, 0, 0.0, keep_positive=False)
-body.data.materials.append(M_BRASS_CUT)
-for f in body.data.polygons:
-    if f.normal.y < -0.6 or abs(f.normal.x) < 0.2 and f.normal.z > 0.9:
-        pass
-# the cut faces read darker: pick faces whose normal points into the removed wedge
-for f in body.data.polygons:
-    if f.normal.x > 0.55 and f.normal.y < 0.2:
-        f.material_index = 1
 
 # shackle: two legs + an arc, in the x-z plane
 def build_shackle():
@@ -222,12 +238,54 @@ for sx in (-1, 1):
     boolean_cut(shackle, n)
     bpy.data.objects.remove(n, do_unlink=True)
 
+# WHY chambers are cut into the body: without them the springs and driver pins float in
+# the open section and read as props resting on a surface. A chamber gives each spring a
+# wall around it, which is what makes it read as captive.
+for i in range(NPIN):
+    y = PIN_Y0 + i * PIN_DY
+    bpy.ops.mesh.primitive_cylinder_add(vertices=64, radius=PIN_R + 0.0011, depth=0.020,
+                                        location=(0, y, 0.008))
+    ch = bpy.context.object
+    boolean_cut(body, ch, mat=M_BRASS_IN)
+    bpy.data.objects.remove(ch, do_unlink=True)
+
+# WHY this runs last and by geometry, not by inherited index: the booleans rebuild the
+# mesh, so any material index set before them is unreliable. The only surface that must
+# read differently is the section plane itself, and that plane is the one set of faces
+# sitting at x = 0 facing +X. Everything else on the body is brass.
+_pre = [f.material_index for f in body.data.polygons]
+_hist = {}
+for _i in _pre:
+    _hist[_i] = _hist.get(_i, 0) + 1
+body.data.materials.clear()
+for _mm in (M_BRASS, M_BRASS_CUT, M_BRASS_IN):
+    body.data.materials.append(_mm)
+_sec = _in = 0
+for _f, _i in zip(body.data.polygons, _pre):
+    if _f.normal.x > 0.7 and abs(_f.center.x) < 0.0012:
+        _f.material_index = 1
+        _sec += 1
+    elif _i >= 1:
+        _f.material_index = 2
+        _in += 1
+    else:
+        _f.material_index = 0
+print('BODYHIST pre', _hist, 'section', _sec, 'interior', _in, 'shell', len(_pre) - _sec - _in)
+
 # ---------------------------------------------------------------- plug
 plug = cyl('plug', (0, -0.001, 0), PLUG_R, PLUG_L, M_BRASS, axis='Y', verts=56, bev=0.0003)
 # WHY the plug and pins are sectioned 0.8 mm proud of the body's own cut face: cut on
 # exactly the same plane, their flat faces are coplanar with the body's and the render
 # shows whichever wins, which is how the first pass lost the entire pin stack.
-cut_with_plane(plug, 0, 0.0008, keep_positive=False)     # section the plug
+cut_with_plane(plug, 0, 0.0006, keep_positive=False)     # section the plug
+# WHY the plug's own section face is forced dark by geometry: it is the largest flat face
+# in the opening, and left on the polished brass slot it was the biggest pale panel on
+# screen - the thing that read as a grey plastic sheet behind the pins.
+plug.data.materials.clear()
+plug.data.materials.append(M_BRASS)
+plug.data.materials.append(M_BRASS_CUT)
+for _f in plug.data.polygons:
+    _f.material_index = 1 if (_f.normal.x > 0.7 and abs(_f.center.x - 0.0008) < 0.0014) else 0
 plug.data.materials.append(M_BRASS_CUT)
 
 # keyway slot in the plug face
@@ -239,6 +297,45 @@ bpy.data.objects.remove(kw, do_unlink=True)
 cam = box('cam', (0, PLUG_L / 2 - 0.001, 0), (0.0055, 0.0022, 0.016), M_STEEL, bev=0.0004)
 cam.location = (0, PLUG_L / 2 + 0.002, 0)
 
+
+def helix_mesh(name, y, r, turns, z0, height, wire, seg=14, ring=6):
+    """A coil spring as a tube of quads, origin on the pin axis, in local coordinates."""
+    n = turns * seg
+    pts = []
+    for k in range(n + 1):
+        a = 2 * math.pi * k / seg
+        pts.append(Vector((r * math.cos(a), r * math.sin(a), z0 + height * k / n)))
+    verts, faces = [], []
+    for k, p in enumerate(pts):
+        t = (pts[k + 1] - p) if k < len(pts) - 1 else (p - pts[k - 1])
+        t.normalize()
+        n1 = t.cross(Vector((0, 0, 1)))
+        if n1.length < 1e-6:
+            n1 = Vector((1, 0, 0))
+        n1.normalize()
+        n2 = t.cross(n1).normalized()
+        for j in range(ring):
+            ang = 2 * math.pi * j / ring
+            verts.append(p + wire * (math.cos(ang) * n1 + math.sin(ang) * n2))
+    for k in range(len(pts) - 1):
+        for j in range(ring):
+            a0 = k * ring + j
+            a1 = k * ring + (j + 1) % ring
+            b0 = (k + 1) * ring + j
+            b1 = (k + 1) * ring + (j + 1) % ring
+            faces.append((a0, a1, b1, b0))
+    me = bpy.data.meshes.new(name)
+    me.from_pydata([tuple(v) for v in verts], [], faces)
+    me.update()
+    me.materials.append(M_SPRING)
+    for p in me.polygons:
+        p.use_smooth = True
+    ob = bpy.data.objects.new(name, me)
+    ob.location = (0.0, y, 0.0)
+    bpy.context.collection.objects.link(ob)
+    cut_with_plane(ob, 0, 0.0009, keep_positive=False)
+    return ob
+
 # ---------------------------------------------------------------- pins
 BITTING = (0.0052, 0.0034, 0.0066, 0.0044, 0.0028)
 key_pins, driver_pins, springs = [], [], []
@@ -247,29 +344,21 @@ for i in range(NPIN):
     h = BITTING[i]
     kp_len = (PLUG_R - h) + PLUG_R
     kp = cyl('keypin%d' % i, (0, y, -PLUG_R + kp_len / 2), PIN_R, kp_len, M_PIN, axis='Z', verts=20, bev=0.0002)
-    cut_with_plane(kp, 0, 0.0008, keep_positive=False)
+    # WHY each part is sectioned at its own x: cut on the same plane, the pin's flat face
+    # and the plug's flat face are coplanar and the render shows whichever wins, which is
+    # the vertical striping across the pin stacks. 0.2 mm apart is invisible and stable.
+    cut_with_plane(kp, 0, 0.0010, keep_positive=False)
     dp_len = 0.0062
     dp = cyl('drv%d' % i, (0, y, dp_len / 2), PIN_R, dp_len, M_PIN, axis='Z', verts=20, bev=0.0002)
-    cut_with_plane(dp, 0, 0.0008, keep_positive=False)
-    cu = bpy.data.curves.new('spr%d' % i, 'CURVE')
-    cu.dimensions = '3D'
-    cu.resolution_u = 5
-    cu.bevel_depth = 0.00075
-    cu.bevel_resolution = 2
-    sp = cu.splines.new('POLY')
-    turns, seg = 4, 12
-    sp.points.add(turns * seg)
-    z0 = dp_len + 0.0004
-    pitch = 0.0034 / (turns * seg)
-    for k, p in enumerate(sp.points):
-        a = 2 * math.pi * k / seg
-        p.co = (PIN_R * 0.92 * math.cos(a), y + PIN_R * 0.92 * math.sin(a), z0 + pitch * k, 1.0)
-    so = bpy.data.objects.new('spring%d' % i, cu)
-    bpy.context.collection.objects.link(so)
-    cu.materials.append(M_SPRING)
+    cut_with_plane(dp, 0, 0.0012, keep_positive=False)
+    # WHY the spring is built as a mesh by hand and not as a curve: a curve cannot take a
+    # boolean, so the coils stayed whole and poked through the section plane, which read
+    # as five springs resting in front of the chambers. Converting a curve through the
+    # depsgraph produced a stray object that the camera fitter saw as a huge surface, so
+    # the helix is generated directly with its origin on the pin axis.
+    springs.append(helix_mesh('spring%d' % i, y, PIN_R * 0.95, 4, 0.0068, 0.0042, 0.0006))
     key_pins.append(kp)
     driver_pins.append(dp)
-    springs.append(so)
 
 # ---------------------------------------------------------------- bolts
 bolts = []
@@ -284,12 +373,23 @@ def build_key():
     bow = cyl('key_bow', (0, -0.046, -0.0012), 0.0090, 0.0030, M_KEY, axis='Y', verts=40, bev=0.0004)
     parts = [blade, bow]
     # the cuts: one notch per pin, each at its own depth, cut from the top edge
+    _n0 = len(blade.data.polygons)
     for i in range(NPIN):
-        y = PIN_Y0 + i * PIN_DY
-        d = 0.0012 + BITTING[i] * 0.62
-        n = box('cut%d' % i, (0, y, 0.0030 - d / 2 + 0.0004), (0.0040, 0.0042, d), M_KEY, bev=0.0)
+        # WHY the notch sits at pin_y minus the slide distance: the key is modelled before
+        # it moves, and it slides +0.024 in Y to enter. Cutting the notches at the pins'
+        # own y put all five cutters beyond the blade's tip, so they removed nothing and
+        # the key entered as a smooth rod.
+        y = PIN_Y0 + i * PIN_DY - 0.024
+        d = 0.0014 + BITTING[i] * 0.85
+        # WHY the notch is measured down from the blade's top edge (z = +0.0018) and not
+        # from an arbitrary height: the old cutters sat entirely above the blade and
+        # removed nothing, which is why the key entered as a smooth rod.
+        _top = 0.0018 + 0.0012
+        n = box('cut%d' % i, (0, y, _top - d / 2), (0.0042, 0.0044, d + 0.0012), M_KEY, bev=0.0)
         boolean_cut(blade, n)
         bpy.data.objects.remove(n, do_unlink=True)
+        print('KEYCUT %d faces=%d d=%.4f' % (i, len(blade.data.polygons), d))
+    print('KEYCUT faces before %d after %d' % (_n0, len(blade.data.polygons)))
     return parts
 
 key_parts = build_key()
@@ -309,6 +409,14 @@ for i in range(NPIN):
 
 # key slides in during beat 8
 KEY_A, KEY_B = 0.455, 0.525
+# WHY the key is held outside the frame: it enters at beat 4, so at beat 1 it must not be
+# in shot at all. It sits 55 mm further out until 30 frames before it starts to move.
+for ob in key_parts:
+    _rest = ob.location.copy()
+    ob.location.y -= 0.055
+    ob.keyframe_insert('location', frame=1)
+    ob.keyframe_insert('location', frame=B(KEY_A) - 30)
+    ob.location = _rest
 for ob in key_parts:
     ob.keyframe_insert('location', frame=B(KEY_A))
     ob.location.y += 0.024
@@ -338,23 +446,88 @@ shackle.keyframe_insert('location', frame=B(OPEN_B))
 box('bench', (0, 0, -BODY_Z / 2 - 0.0015), (0.6, 0.6, 0.003), M_BENCH, bev=0.0008)
 
 def area(name, loc, rot, size, energy, color=(1, 1, 1)):
+    # rot None means "aim at the lock" - computing it beats hand-guessing eulers, and it
+    # lets the key move to the -X side without me re-deriving three angles.
     bpy.ops.object.light_add(type='AREA', location=loc)
     L = bpy.context.object
     L.name = name
     L.data.size = size
     L.data.energy = energy
     L.data.color = color
-    L.rotation_euler = rot
+    if rot is None:
+        _d = Vector((0, 0, 0.004)) - Vector(loc)
+        L.rotation_euler = _d.to_track_quat('-Z', 'Y').to_euler()
+    else:
+        L.rotation_euler = rot
     return L
 
-area('key', (0.13, -0.16, 0.16), (math.radians(50), 0, math.radians(40)), 0.20, 70.0)
-area('fill', (-0.20, -0.12, 0.05), (math.radians(80), 0, math.radians(-62)), 0.30, 22.0)
-area('rim', (0.02, 0.18, 0.12), (math.radians(-62), 0, math.radians(180)), 0.24, 40.0, (1.0, 0.95, 0.88))
+# WHY three lights of three different sizes: a big soft key for the body, a small hot
+# one to put a tight specular on the brass and the pin crowns, and a cool rim to lift the
+# silhouette off a background that is deliberately darker than the object.
+# WHY the key moved to the -X side: it used to sit on +X and hit the section plane
+# head-on, so the section - the one surface that has to read dark and flat - was the
+# brightest thing in frame, and AgX desaturated the blown brass specular to neutral grey.
+area('key', (-0.11, -0.16, 0.13), None, 0.26, 2.6)
+area('hot', (-0.055, -0.10, 0.11), None, 0.045, 0.9, (1.0, 0.97, 0.92))
+area('rim', (0.03, 0.15, 0.09), None, 0.20, 2.0, (0.78, 0.85, 0.98))
+# WHY a fill on the +X side: the section faces look the other way from the key, so without
+# this they took their only light from the blue rim and read cold blue instead of a
+# neutral slice. Small and dim on purpose - it should not flatten the key.
+area('fill', (0.15, -0.07, 0.05), None, 0.16, 0.16, (1.0, 0.99, 0.96))
 
+# WHY a banded environment: a flat grey world gives metal a flat grey reflection, which
+# is why the brass read as cream plastic. A softbox band in the world is what a real
+# product shot puts behind the camera, and it is the single biggest change to the metal.
 world = bpy.data.worlds.new('W')
 sc.world = world
 world.use_nodes = True
-world.node_tree.nodes['Background'].inputs['Color'].default_value = (0.015, 0.017, 0.021, 1)
+nt = world.node_tree
+for n in list(nt.nodes):
+    if n.type != 'OUTPUT_WORLD':
+        nt.nodes.remove(n)
+out = nt.nodes['World Output']
+bg = nt.nodes.new('ShaderNodeBackground')
+bg.inputs['Color'].default_value = (0.012, 0.014, 0.019, 1)
+bg.inputs['Strength'].default_value = 1.0
+_keep_old = False
+tc = nt.nodes.new('ShaderNodeTexCoord')
+sep = nt.nodes.new('ShaderNodeSeparateXYZ')
+ramp = nt.nodes.new('ShaderNodeValToRGB')
+# WHY the band is warm and narrow: a wide neutral band reflected in polished brass reads
+# as white plastic, because a metal shows you its environment and nothing else. A narrow
+# warm band keeps the reflections gold and leaves most of the world dark, which is also
+# what makes the silhouette read.
+ramp.color_ramp.elements[0].position = 0.34
+ramp.color_ramp.elements[0].color = (0.010, 0.012, 0.016, 1)
+ramp.color_ramp.elements[1].position = 0.52
+ramp.color_ramp.elements[1].color = (1.00, 0.90, 0.72, 1)
+_e = ramp.color_ramp.elements.new(0.60)
+_e.color = (0.02, 0.025, 0.035, 1)
+# WHY the ramp is not linked: a metal shows you its environment and nothing else, so a
+# bright environment makes polished brass read as white plastic whatever its base colour.
+# That is what the last render did - white panels on every face turned toward the sky.
+# A dark world with two emissive panels gives the brass something narrow and bright to
+# reflect, which is what reads as metal, and keeps the background darker than the object.
+nt.links.new(bg.outputs['Background'], out.inputs['Surface'])
+
+def softbox(name, loc, rot, sx, sy, energy, color):
+    bpy.ops.mesh.primitive_plane_add(size=1, location=loc, rotation=rot)
+    p = bpy.context.object
+    p.name = name
+    p.scale = (sx, sy, 1)
+    m = bpy.data.materials.new(name + '_m')
+    m.use_nodes = True
+    bsdf = m.node_tree.nodes['Principled BSDF']
+    bsdf.inputs['Base Color'].default_value = (0, 0, 0, 1)
+    bsdf.inputs['Emission Color'].default_value = (color[0], color[1], color[2], 1)
+    bsdf.inputs['Emission Strength'].default_value = energy
+    p.data.materials.append(m)
+    p.visible_camera = False
+    return p
+
+softbox('box_big', (0.0, -0.42, 0.22), (math.radians(-62), 0, 0), 0.45, 0.30, 0.55, (1.0, 0.93, 0.82))
+softbox('box_hot', (0.16, -0.30, 0.18), (math.radians(-115), 0, math.radians(25)), 0.10, 0.02, 3.5, (1.0, 0.96, 0.90))
+nt.links.new(bg.outputs['Background'], out.inputs['Surface'])
 
 # ---------------------------------------------------------------- cameras per beat
 def make_cam(name, loc, target, lens=85):
@@ -376,31 +549,126 @@ def make_cam(name, loc, target, lens=85):
     c.up_axis = 'UP_Y'
     return ob
 
-CAMS = {
-    'b1_wide':   ((0.115, -0.115, 0.062), (0.0, 0.0, 0.012), 70),
-    'b6_sect':   ((0.058, -0.018, 0.010), (0.0, -0.004, 0.001), 100),
-    'b9_pins':   ((0.050, -0.026, 0.014), (0.0, -0.002, 0.002), 100),
-    'b10_turn':  ((0.056, -0.040, 0.020), (0.0, -0.002, 0.002), 90),
-    'b12_open':  ((0.110, -0.100, 0.080), (0.0, 0.0, 0.018), 70),
-}
-for nm, (loc, tgt, lens) in CAMS.items():
-    make_cam(nm, loc, tgt, lens)
+LOCK_H = BODY_Z
 
-BEAT_CAM = [(0.00, 'b1_wide'), (0.09, 'b1_wide'), (0.21, 'b1_wide'),
-            (0.28, 'b9_pins'), (0.35, 'b6_sect'), (0.44, 'b9_pins'),
-            (0.53, 'b9_pins'), (0.62, 'b9_pins'), (0.72, 'b10_turn'),
-            (0.81, 'b12_open'), (0.89, 'b12_open')]
+# WHY the cameras are declared as azimuth / elevation / lens / fit and solved for distance:
+# the sheet gives a distance in lock heights AND a rule that the mechanism sits inside 30
+# to 70 percent of frame height, and at the sheet's lenses those two cannot both hold - at
+# 1.1 heights with an 85 mm one pin stack covers 80 percent of the frame, not 40. The lens
+# and the direction are the sheet's; the distance is solved to the rule.
+SHOTS = [
+    # name        az  elev lens  sheet distance (lock heights)  fit set
+    ('s01_wide',  -40,  12,  50, 2.6, 'mech'),
+    ('s02_notch', -28,  10,  85, 0.9, 'pin0'),
+    ('s03_legs',  -22,   6,  65, 1.4, 'mech'),
+    ('s04_under', -40, -25,  60, 1.6, 'mech'),
+    ('s05_bores', -90,   0,  40, 0.8, 'plug'),
+    ('s06_stack',   0,   4,  85, 1.1, 'pin2'),
+    ('s07_all',     0,   4,  85, 2.0, 'mech'),
+    ('s08_lift',    8,   4,  85, 1.2, 'mech'),
+    ('s09_line',    8,   2,  85, 1.0, 'mech'),
+    ('s10_turn',   45, -10,  60, 1.8, 'mech'),
+    ('s11_open',   45,  10,  50, 2.4, 'mech'),
+    ('s12_orbit',  55,  10,  50, 2.8, 'mech'),
+]
+
+def _fit_objs(kind):
+    if kind == 'mech':
+        return [o for o in bpy.data.objects if o.name.startswith(('keypin', 'drv'))]
+    if kind == 'pin0':
+        return [bpy.data.objects['keypin0'], bpy.data.objects['drv0'], bpy.data.objects['spring0']]
+    if kind == 'pin2':
+        return [bpy.data.objects['keypin2'], bpy.data.objects['drv2'], bpy.data.objects['spring2']]
+    if kind == 'shackle':
+        return [bpy.data.objects['shackle']]
+    if kind == 'plug':
+        return [bpy.data.objects['plug']]
+    return [bpy.data.objects['body']]
+
+for _nm, _az, _el, _lens, _du, _kind in SHOTS:
+    _objs = _fit_objs(_kind)
+    _cen = Vector((0, 0, 0))
+    for _o in _objs:
+        _cen += _o.location
+    _cen /= len(_objs)
+    _a, _e = math.radians(_az), math.radians(_el)
+    _loc = _cen + Vector((math.cos(_a) * math.cos(_e),
+                          math.sin(_a) * math.cos(_e),
+                          math.sin(_e))) * (_du * LOCK_H)
+    make_cam(_nm, tuple(_loc), tuple(_cen), _lens)
+
+from bpy_extras.object_utils import world_to_camera_view as _w2c
+
+def _span(cam, objs):
+    bpy.context.view_layer.update()
+    ys = []
+    for o in objs:
+        for c in o.bound_box:
+            ys.append(_w2c(sc, cam, o.matrix_world @ Vector(c)).y)
+    return min(ys), max(ys)
+
+def solve_cam(cam, objs, want=0.40):
+    """Fit the shot's subject to the 30-70 percent band by moving the camera, then centre.
+
+    WHY the aim is iterated with the distance: moving the camera changes where the band
+    sits, so a single aim correction followed by a distance refit lands the band wherever
+    it likes - the first version reported 0.19..0.59 and looked fitted.
+    """
+    tgt = cam.constraints[0].target
+    cen = tgt.location.copy()
+    dirv = (cam.location - cen).normalized()
+    for _ in range(14):
+        lo, hi = _span(cam, objs)
+        span = hi - lo
+        if span > 1e-6:
+            cam.location = cen + dirv * (cam.location - cen).length * (span / want)
+            bpy.context.view_layer.update()
+            lo, hi = _span(cam, objs)
+        mid = (lo + hi) / 2
+        if abs(mid - 0.5) < 0.004:
+            break
+        cov = 2 * (cam.location - tgt.location).length * math.tan(math.atan(18.0 / cam.data.lens))
+        _newz = max(-0.05, min(0.05, tgt.location.z - 0.5 * (0.5 - mid) * cov))
+        if abs(_newz - tgt.location.z) < 1e-9:
+            break
+        tgt.location = Vector((tgt.location.x, tgt.location.y, _newz))
+        bpy.context.view_layer.update()
+
+for _nm, _az, _el, _lens, _du, _kind in SHOTS:
+    _objs = _fit_objs(_kind)
+    solve_cam(bpy.data.objects[_nm], _objs, 0.34 if _nm == 's01_wide' else 0.40)
+    _lo, _hi = _span(bpy.data.objects[_nm], _objs)
+    _c = bpy.data.objects[_nm]
+    print('CAMFIT %s y %.2f..%.2f dist=%.4f z=%.4f' % (_nm, _lo, _hi,
+          (_c.location - _c.constraints[0].target.location).length, _c.location.z))
+
+BEAT_CAM = [(0.00, 's01_wide'), (0.09, 's02_notch'), (0.15, 's03_legs'),
+            (0.21, 's04_under'), (0.28, 's05_bores'), (0.35, 's06_stack'),
+            (0.44, 's07_all'), (0.53, 's08_lift'), (0.62, 's09_line'),
+            (0.72, 's10_turn'), (0.81, 's11_open'), (0.89, 's12_orbit')]
 for t, nm in BEAT_CAM:
     sc.timeline_markers.new(nm, frame=B(t))
 for m in sc.timeline_markers:
     m.camera = bpy.data.objects[m.name]
-sc.camera = bpy.data.objects['b1_wide']
+# WHY the bench is hidden on the shots that go below it: the under shot and the low rear
+# three-quarter both put the camera under the bench top, so the bench filled the frame and
+# the shot rendered black. The rule is the mechanism in the band, and a bench in front of
+# the lens is not that.
+_bench = bpy.data.objects['bench']
+for _t, _nm in BEAT_CAM:
+    _bench.hide_render = bpy.data.objects[_nm].location.z < -0.018
+    _bench.keyframe_insert('hide_render', frame=B(_t))
+sc.camera = bpy.data.objects['s01_wide']
 
-# slow push on the wide
-c1 = bpy.data.objects['b1_wide']
-c1.keyframe_insert('location', frame=1)
-c1.location = (0.096, -0.096, 0.054)
-c1.keyframe_insert('location', frame=B(0.21))
+# WHY shot 1 is solved to 0.34 and pushed to 0.40 and not the sheet's 2.6 to 2.1: the
+# band is the rule, and a subject solved to 40 percent fills the band exactly, so any push
+# at all would break it. Solving a little wide leaves room for the push to land on 0.40.
+_c1 = bpy.data.objects['s01_wide']
+_t1 = _c1.constraints[0].target
+_v1 = _c1.location - _t1.location
+_c1.keyframe_insert('location', frame=1)
+_c1.location = _t1.location + _v1 * 0.85
+_c1.keyframe_insert('location', frame=B(0.09))
 
 # ---------------------------------------------------------------- render settings
 sc.render.resolution_x = RX
@@ -421,6 +689,12 @@ except Exception:
     pass
 sc.render.use_motion_blur = True
 sc.view_settings.view_transform = 'AgX'
+# WHY Punchy: plain AgX pulls bright saturated highlights toward neutral, which is what
+# turned lit brass into grey plastic panels. Punchy keeps the brass brass at the top end.
+try:
+    sc.view_settings.look = 'AgX - Punchy'
+except Exception:
+    pass
 try:
     sc.view_settings.look = 'AgX - Punchy'
 except Exception:
@@ -432,6 +706,52 @@ sc.frame_start = A.start
 sc.frame_end = A.end
 sc.render.filepath = A.out
 
+
+# --- dev probe: name the object under a few screen pixels (guarded by env var) ---
+import os
+if os.environ.get('PAD_PROBE'):
+    cam = sc.camera
+    sc.frame_set(int(A.stills.split(',')[0]) if A.stills else 1)
+    fr = cam.data.view_frame(scene=sc)  # [TR, BR, BL, TL] in camera local space
+    tr, br, bl, tl = fr
+    W, H = sc.render.resolution_x, sc.render.resolution_y
+    dg = bpy.context.evaluated_depsgraph_get()
+    for px, py in [(250, 400), (150, 250), (300, 500), (120, 430), (330, 430), (240, 240)]:
+        u = (px + 0.5) / W
+        v = (py + 0.5) / H
+        top = tl.lerp(tr, u)
+        bot = bl.lerp(br, u)
+        loc = top.lerp(bot, v)
+        world = cam.matrix_world @ loc
+        d = (world - cam.matrix_world.translation).normalized()
+        hit, hloc, hn, hidx, hobj, hmat = sc.ray_cast(dg, cam.matrix_world.translation, d)
+        mat = '-'
+        if hit and hobj.type == 'MESH' and hidx < len(hobj.data.polygons):
+            mi = hobj.data.polygons[hidx].material_index
+            slots = hobj.material_slots
+            mat = slots[mi].material.name if (mi < len(slots) and slots[mi].material) else ('EMPTYSLOT%d' % mi)
+        print('PROBE px=%d,%d hit=%s face=%d mat=%s' % (px, py, hobj.name if hit else None, hidx, mat))
+
+_b = bpy.data.objects.get('body')
+print('BODYDBG exists=%s faces=%s dims=%s loc=%s slots=%s' % (
+    _b is not None,
+    len(_b.data.polygons) if _b else None,
+    tuple(round(v,4) for v in _b.dimensions) if _b else None,
+    tuple(round(v,4) for v in _b.location) if _b else None,
+    [m.name if m else None for m in _b.data.materials] if _b else None))
+print('CAMLOC', tuple(round(v,4) for v in sc.camera.location),
+      'aim', tuple(round(v,4) for v in sc.camera.constraints[0].target.location))
+print('CAMDBG name=%s loc=%s rot=%s lens=%s' % (sc.camera.name if sc.camera else None,
+      tuple(round(v,3) for v in sc.camera.location) if sc.camera else None,
+      tuple(round(v,3) for v in sc.camera.rotation_euler) if sc.camera else None,
+      round(sc.camera.data.lens,1) if sc.camera else None))
+for _c in [o for o in bpy.data.objects if o.type=='CAMERA']:
+    _ct = _c.constraints[0].target if _c.constraints else None
+    print('AIM', _c.name, 'target', _ct.name if _ct else None,
+          'tloc', tuple(round(v,3) for v in _ct.location) if _ct else None,
+          'clip', round(_c.data.clip_start,4), round(_c.data.clip_end,1))
+print('CAMDBG cameras=%s meshes=%d' % ([o.name for o in bpy.data.objects if o.type=='CAMERA'],
+      len([o for o in bpy.data.objects if o.type=='MESH'])))
 print('BUILD OK objects=%d' % len(bpy.data.objects))
 if A.build_only:
     sys.exit(0)
