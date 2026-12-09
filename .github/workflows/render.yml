@@ -5,9 +5,20 @@ name: render-washer-proof
 # Mesa's software GL (llvmpipe) under Xvfb.
 #
 # Put this file at .github/workflows/render.yml and washer_scene.py at the repo
-# root of a PUBLIC repository (public repos get unlimited standard-runner minutes).
-# Trigger it from the Actions tab (workflow_dispatch only; no push trigger, so nothing fires on commit).
-# The finished mp4 comes back as a downloadable artifact on the run page.
+# root of a PUBLIC repository. Standard runners in a public repo are free and do
+# not draw on the account's included compute usage.
+# Trigger it from the Actions tab (workflow_dispatch only; no push trigger).
+#
+# WHY four parallel jobs: measured on a standard runner, one 1080x1920 frame at
+# 24 samples takes about 78 s. 240 frames is therefore about 5.2 hours, which does
+# not fit a single job. Four chunks of 60 frames run in about 80 minutes each.
+# The chunks are independent because the scene is keyframe-driven; the cloth sim
+# is off by default, so no frame depends on another.
+#
+# WHY only mp4 artifacts: GitHub Free includes 500 MB of artifact storage shared
+# with Packages. 240 PNG frames are about 400 MB, so the PNGs never leave the job
+# that made them. Each chunk encodes its own segment and uploads only that, and the
+# encode job concatenates the four segments.
 
 on:
   workflow_dispatch:
@@ -16,6 +27,10 @@ jobs:
   render:
     runs-on: ubuntu-latest
     timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        chunk: [0, 1, 2, 3]
     steps:
       - uses: actions/checkout@v4
 
@@ -33,65 +48,68 @@ jobs:
           test -x /opt/blender-4.2.9-linux-x64/blender
           /opt/blender-4.2.9-linux-x64/blender -v
 
-      - name: Render 240 frames (1080x1920, EEVEE, 6 samples, cast shadows on)
+      - name: Render this chunk (1080x1920, EEVEE, 24 samples, cast shadows on)
         run: |
+          START=$(( ${{ matrix.chunk }} * 60 + 1 ))
+          END=$(( START + 59 ))
+          echo "chunk ${{ matrix.chunk }} frames $START-$END"
+          echo "start_utc=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
           mkdir -p frames
           LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1280x1024x24" \
             blender -b -noaudio --python washer_scene.py -- \
               --res 1080x1920 \
-              --samples 6 \
-              --start 1 --end 240 \
+              --samples 24 \
+              --start $START --end $END \
               --shadow 2 \
               --out "$PWD/frames/f_"
-          ls frames | wc -l
+          echo "rendered $(ls frames | wc -l) frames"
+          echo "render_done_utc=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
-      - name: Encode H.264 mp4
+      - name: Encode this chunk
         run: |
-          ffmpeg -y -framerate 24 -i frames/f_%04d.png \
+          START=$(( ${{ matrix.chunk }} * 60 + 1 ))
+          ffmpeg -y -framerate 24 -start_number $START -i frames/f_%04d.png \
             -c:v libx264 -preset slow -crf 18 -pix_fmt yuv420p \
-            -movflags +faststart \
-            washer_proof_10s_1080x1920.mp4
+            -movflags +faststart seg_${{ matrix.chunk }}.mp4
           ffprobe -v error -show_entries format=duration,size \
-            -show_entries stream=width,height,r_frame_rate \
+            -show_entries stream=width,height,nb_frames \
+            seg_${{ matrix.chunk }}.mp4
+          echo "encoded_utc=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: seg-${{ matrix.chunk }}
+          path: seg_${{ matrix.chunk }}.mp4
+          retention-days: 1
+
+  encode:
+    needs: render
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Collect the four segments
+        uses: actions/download-artifact@v4
+        with:
+          pattern: seg-*
+          merge-multiple: true
+          path: segs
+
+      - name: Concatenate and report
+        run: |
+          cd segs
+          ls -la
+          for i in 0 1 2 3; do echo "file 'seg_$i.mp4'" >> list.txt; done
+          ffmpeg -y -f concat -safe 0 -i list.txt -c copy \
             washer_proof_10s_1080x1920.mp4
+          echo "--- report ---"
+          ffprobe -v error -show_entries format=duration,size \
+            -show_entries stream=width,height,r_frame_rate,nb_frames \
+            washer_proof_10s_1080x1920.mp4
+          sha256sum washer_proof_10s_1080x1920.mp4
+          stat -c '%n %s bytes' washer_proof_10s_1080x1920.mp4
 
       - uses: actions/upload-artifact@v4
         with:
           name: washer-proof-1080x1920
-          path: washer_proof_10s_1080x1920.mp4
+          path: segs/washer_proof_10s_1080x1920.mp4
           retention-days: 30
-
-      # Keeps the PNG frames too, so a bad encode can be redone without a re-render.
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: washer-frames
-          path: frames/
-          retention-days: 7
-
-# ---------------------------------------------------------------------------
-# If the single job runs too close to timeout-minutes, split the frame range
-# four ways instead. Replace the render + encode steps with these two jobs:
-#
-#   render:
-#     strategy:
-#       matrix:
-#         chunk: [0, 1, 2, 3]      # frames 1-60, 61-120, 121-180, 181-240
-#     steps:
-#       - ...same install step...
-#       - run: |
-#           START=$(( chunk * 60 + 1 )); END=$(( START + 59 ))
-#           LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1280x1024x24" \
-#             blender -b -noaudio --python washer_scene.py -- \
-#               --res 1080x1920 --samples 6 --start $START --end $END \
-#               --shadow 2 --out "$PWD/frames/f_"
-#       - uses: actions/upload-artifact@v4
-#         with: {name: "frames-${{ matrix.chunk }}", path: frames/}
-#
-#   encode:
-#     needs: render
-#     steps:
-#       - uses: actions/download-artifact@v4   # all four chunks into frames/
-#       - run: ffmpeg -y -framerate 24 -i frames/f_%04d.png -c:v libx264 \
-#                -crf 18 -pix_fmt yuv420p washer_proof_10s_1080x1920.mp4
-# ---------------------------------------------------------------------------
