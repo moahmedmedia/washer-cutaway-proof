@@ -1,0 +1,70 @@
+name: render-padlock
+
+# Renders a frame range of the padlock cutaway on a standard runner with Blender's
+# EEVEE through Mesa software GL under Xvfb. No GPU needed.
+# WHY the range is an input: the point of this workflow tonight is to prove the render
+# path on the padlock scene and get a real per-frame number off a runner, before the
+# full 789-frame film is dispatched.
+
+on:
+  workflow_dispatch:
+    inputs:
+      start:
+        description: first frame
+        default: "60"
+      end:
+        description: last frame
+        default: "84"
+      res:
+        description: resolution WxH
+        default: "720x1280"
+      samples:
+        description: EEVEE samples
+        default: "12"
+
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Blender 4.2.9 LTS and headless GL
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            xvfb libgl1 libegl1 libglx0 libgl1-mesa-dri libglx-mesa0 libegl-mesa0 \
+            libgles2 libsm6 libice6 libxkbcommon0 libxrandr2 libxinerama1 libxcursor1 \
+            libxi6 libxxf86vm1 libxfixes3 libxrender1 libgomp1 ffmpeg
+          curl -sSL -o /tmp/blender.tar.xz \
+            https://download.blender.org/release/Blender4.2/blender-4.2.9-linux-x64.tar.xz
+          sudo tar -xf /tmp/blender.tar.xz -C /opt
+          test -x /opt/blender-4.2.9-linux-x64/blender
+
+      - name: Render range
+        run: |
+          mkdir -p frames
+          echo "start_utc=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1280x1024x24" \
+            /opt/blender-4.2.9-linux-x64/blender -b -noaudio --python padlock_scene.py -- \
+              --res "${{ inputs.res }}" \
+              --samples "${{ inputs.samples }}" \
+              --start "${{ inputs.start }}" --end "${{ inputs.end }}" \
+              --shadow 2 \
+              --out "$PWD/frames/f_"
+          echo "rendered $(ls frames | wc -l) frames"
+          echo "done_utc=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+
+      - name: Encode range
+        run: |
+          ffmpeg -y -framerate 24 -start_number "${{ inputs.start }}" -i frames/f_%04d.png \
+            -c:v libx264 -preset slow -crf 18 -pix_fmt yuv420p \
+            -movflags +faststart padlock_test.mp4
+          ffprobe -v error -show_entries format=duration,size \
+            -show_entries stream=width,height,nb_frames padlock_test.mp4
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: padlock-test
+          path: padlock_test.mp4
+          retention-days: 3
