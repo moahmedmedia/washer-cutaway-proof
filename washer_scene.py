@@ -635,6 +635,26 @@ def build_water():
     for f, v in ((1, 0.0), (F_END, 5.0)):
         ripple_null.location = (DC.x + v * 0.035, DC.y, DC.z + v * 0.026)
         ripple_null.keyframe_insert('location', frame=f)
+    # WHY a second, much coarser displacement: the fine ripple breaks up the surface
+    # but leaves the waterline against the drum wall a clean curve, which is what reads
+    # as a solid. A broad swell moves the whole surface up and down and drags the
+    # contact line with it, so the silhouette itself changes shape over the clip.
+    _st = bpy.data.textures.new('swell', 'CLOUDS')
+    _st.noise_scale = 0.24
+    _st.noise_depth = 1
+    _sm = ob.modifiers.new('swell', 'DISPLACE')
+    _sm.texture = _st
+    _sm.texture_coords = 'OBJECT'
+    _sm.strength = 0.024
+    _sm.mid_level = 0.45
+    _sm.vertex_group = 'surf'
+    swell_null = bpy.data.objects.new('swell_null', None)
+    bpy.context.collection.objects.link(swell_null)
+    swell_null.location = (DC.x, DC.y, DC.z)
+    _sm.texture_coords_object = swell_null
+    for f, v in ((1, 0.0), (F_END, 2.2)):
+        swell_null.location = (DC.x + 0.05 * v, DC.y - 0.09 * v, DC.z + 0.02 * v)
+        swell_null.keyframe_insert('location', frame=f)
     return finish(ob, 0.0, smooth=True)
 
 water = build_water()
