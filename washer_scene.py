@@ -34,12 +34,14 @@ ap.add_argument('--raytrace', type=int, default=1)
 ap.add_argument('--exposure', type=float, default=0.0)
 ap.add_argument('--save-blend', default='')
 ap.add_argument('--build-only', type=int, default=0, help='1 = build the scene and exit, no render')
-ap.add_argument('--cloth', type=int, default=1, help='1 = use the cloth cache if present, 2 = force cloth without a cache')
+ap.add_argument('--cloth', type=int, default=0, help='0 = folded garments riding the drum (default), 1 = cloth sim if a cache exists, 2 = force the sim without a cache')
 ap.add_argument('--bake-cloth', type=int, default=0, help='1 = bake the cloth sim to cloth_cache/ and exit, no render')
 ap.add_argument('--bake-frames', type=int, default=0, help='limit the bake to N frames (0 = full clip)')
 ap.add_argument('--probe-cloth', type=int, default=0, help='1 = step the cloth sim over the clip and print cost, no render')
 ap.add_argument('--probe-water', type=int, default=0, help='1 = print water surface motion, no render')
 ap.add_argument('--probe-shots', type=int, default=0, help='1 = print the active camera per frame, no render')
+ap.add_argument('--probe-near', type=int, default=0, help='1 = list the objects nearest the active camera, no render')
+ap.add_argument('--probe-frame', type=int, default=230, help='frame used by --probe-near')
 A = ap.parse_args(argv)
 RX, RY = (int(v) for v in A.res.lower().split('x'))
 FPS = 24
@@ -219,7 +221,7 @@ _bn.links.new(_tc.outputs['Object'], _no.inputs['Vector'])
 _bn.links.new(_no.outputs['Fac'], _rr.inputs['Value'])
 _bn.links.new(_rr.outputs['Result'], _bp.inputs['Roughness'])
 _bn.links.new(_cm.outputs[2], _bp.inputs['Base Color'])
-M_BODY_IN = mat('body_in', (0.26, 0.28, 0.30), rough=0.5, metal=0.2)
+M_BODY_IN = mat('body_in', (0.10, 0.11, 0.13), rough=0.5, metal=0.2)
 M_ACCENT = mat('accent', (0.05, 0.42, 0.46), rough=0.28, coat=0.5)
 def checker_bump(m, scale=48.0, strength=0.5):
     nt = m.node_tree
@@ -238,11 +240,11 @@ def checker_bump(m, scale=48.0, strength=0.5):
     nt.links.new(bump.outputs['Normal'], p.inputs['Normal'])
     return m
 
-M_STEEL = mat('drum', (0.34, 0.36, 0.40), rough=0.30, metal=1.0)
+M_STEEL = mat('drum', (0.50, 0.54, 0.60), rough=0.52, metal=0.65)
 M_STEEL2 = mat('steel2', (0.62, 0.64, 0.68), rough=0.24, metal=1.0)
 M_RUBBER = mat('rubber', (0.045, 0.048, 0.055), rough=0.75)
 M_GLASS = mat('glass', (0.80, 0.90, 0.95), rough=0.05, trans=0.0, alpha=0.10)
-M_WATER = mat('water', (0.02, 0.36, 0.62), rough=0.05, trans=0.55, ior=1.33)
+M_WATER = mat('water', (0.02, 0.20, 0.38), rough=0.12, trans=0.35, ior=1.33)
 M_STREAM = mat('stream', (0.55, 0.80, 0.95), rough=0.08, trans=0.0, alpha=0.62)
 M_MOTOR = mat('motor', (0.16, 0.17, 0.19), rough=0.35, metal=0.85)
 M_BELT = mat('belt', (0.07, 0.07, 0.08), rough=0.7)
@@ -370,7 +372,11 @@ def drum_shell_mesh(name, radius, y0, y1, nseg=56, nz=20, hole=0.40, mat=None):
             b1 = y0 + (y1 - y0) * (j + 1) / nz
             def P(u, v):
                 a = a0 + (a1 - a0) * u
-                return (radius * math.cos(a), b0 + (b1 - b0) * v, radius * math.sin(a))
+                # WHY the DC offset: the lattice is built in world axes, so it has to be
+                # built around the drum centre. Built at the origin it rides the drum's
+                # parenting half a metre off axis and swings out of the cabinet.
+                return (DC.x + radius * math.cos(a), b0 + (b1 - b0) * v,
+                        DC.z + radius * math.sin(a))
             def Q(u, v):
                 return P(hole + u * (1 - 2 * hole), hole + v * (1 - 2 * hole))
             p00, p10, p11, p01 = P(0, 0), P(1, 0), P(1, 1), P(0, 1)
@@ -386,7 +392,9 @@ def drum_shell_mesh(name, radius, y0, y1, nseg=56, nz=20, hole=0.40, mat=None):
     bpy.context.collection.objects.link(ob)
     if mat:
         ob.data.materials.append(mat)
-    return finish(ob, 0.0, smooth=True, angle=25)
+    # WHY flat shading: smooth shading averaged the lattice into vertical ribs and the
+    # holes vanished. Flat faces give every hole a lit rim and a dark inside.
+    return finish(ob, 0.0, smooth=False)
 
 shell = drum_shell_mesh('drum_shell', DR, DY0, DY1, mat=M_STEEL)
 back = cyl('drum_back', (DC.x, DY1, DC.z), DR, 0.012, M_STEEL, axis='Y', verts=96, bev=0.004)
@@ -482,24 +490,46 @@ if USE_CLOTH:
         sys.exit(0)
 
 if not USE_CLOTH:
-  for i in range(6):
-      a = math.radians(40 + i * 62)
-      r = 0.115 + 0.022 * (i % 3)
-      c = Vector((DC.x + r * math.cos(a), DC.y + 0.05 * math.sin(i * 2.1), DC.z + r * math.sin(a)))
-      bpy.ops.mesh.primitive_uv_sphere_add(radius=0.055 + 0.012 * (i % 3), location=c, segments=20, ring_count=12)
+  # WHY folded blocks riding the drum instead of a cloth sim: measured, the sim flings
+  # the garments about 30 m from the camera by frame 230, so the drum renders empty.
+  # A ten-second phone clip needs a shape that reads as clothes turning over, not a
+  # correct drape. These are folded garments parented to the drum, each with its own
+  # small wobble on its own phase so they do not move as one welded block.
+  GARMENTS = (
+      # radius, angle deg, y, (w, d, h), cloth material index
+      (0.132, 25.0, -0.050, (0.150, 0.105, 0.052), 1),
+      (0.138, 145.0, 0.030, (0.120, 0.090, 0.045), 2),
+      (0.130, 265.0, -0.012, (0.165, 0.115, 0.058), 0),
+  )
+  for i, (r, ang, y, size, ci) in enumerate(GARMENTS):
+      a = math.radians(ang)
+      c = Vector((DC.x + r * math.cos(a), DC.y + y, DC.z + r * math.sin(a)))
+      bpy.ops.mesh.primitive_cube_add(size=1.0, location=c)
       o = bpy.context.object
-      o.name = 'cloth%d' % i
-      o.scale = (1.30, 1.00, 0.52)
+      o.name = 'garment%d' % i
+      o.scale = (size[0] * 0.5, size[1] * 0.5, size[2] * 0.5)
       bpy.ops.object.transform_apply(location=False, rotation=False, scale=True)
+      bev = o.modifiers.new('bev', 'BEVEL')
+      bev.width = 0.014
+      bev.segments = 3
       sub = o.modifiers.new('sub', 'SUBSURF')
       sub.levels = 1
       sub.render_levels = 2
-      o.data.materials.append(CLOTH[i % len(CLOTH)])
+      o.data.materials.append(CLOTH[ci])
       finish(o, 0.0)
-      # tumble in the drum's own frame
-      for f, rx, rz in ((1, 0.0, 0.0), (F_END, 7.0 * (1 if i % 2 else -1), 2.0)):
-          o.rotation_euler = (rx, 0.0, rz)
+      # lay the flat face against the drum wall: local X along the tangent
+      base = (0.0, math.radians(-(90.0 + ang)), 0.0)
+      ph = 1.1 * i
+      for f in range(1, F_END + 1, 6):
+          u = f / float(F_END)
+          w = 2 * math.pi * (1.7 + 0.35 * i) * u + ph
+          o.rotation_euler = (base[0] + 0.10 * math.sin(w * 1.3),
+                              base[1],
+                              base[2] + 0.12 * math.cos(w))
           o.keyframe_insert('rotation_euler', frame=f)
+          o.location = c + Vector((0.006 * math.cos(w * 1.1), 0.004 * math.sin(w * 0.8),
+                                   0.006 * math.sin(w)))
+          o.keyframe_insert('location', frame=f)
       clothes.append(o)
 
   # drum pulley sits on the rear face, turns with the drum
@@ -534,7 +564,10 @@ def build_water():
     ob = bpy.data.objects.new('water', me)
     bpy.context.collection.objects.link(ob)
     ob.data.materials.append(M_WATER)
-    ob.location = (DC.x, DC.y, WATER_Z)
+    # WHY WATER_Z + 0.075: the arc is built with its top edge 0.075 below the
+    # object origin, so the origin has to sit that far above the surface level for
+    # the trough to reach the waterline. Without it the sheet floats over a gap.
+    ob.location = (DC.x, DC.y, WATER_Z + 0.075)
     return finish(ob, 0.0, smooth=True)
 
 water = build_water()
@@ -571,11 +604,13 @@ for f, v in ((1, 0.0), (F_END, 2.4)):
 # WHY slosh the container instead of simulating shallow water: a real fluid sim is
 # out of scope for this proof, so the pool tilts a few degrees against the drum's
 # rotation and the surface bobs. At this scale it reads as moving water.
+# WHY a bob and not a tilt: tilting the flat surface swung its corners through the
+# drum wall, which read as water escaping the machine. The surface stays level and
+# bobs a millimetre or two; the ripple texture does the motion.
 for f in range(97, F_END + 1, 6):
-    ang = math.radians(2.6) * math.sin((f - 97) / 26.0 * 2 * math.pi)
-    for _ob in (water, ws):
-        _ob.rotation_euler = (0, ang, 0)
-        _ob.keyframe_insert('rotation_euler', index=1, frame=f)
+    bob = 0.0015 * math.sin((f - 97) / 23.0 * 2 * math.pi)
+    ws.location = (DC.x, DC.y - 0.0015, WATER_Z + 0.002 + bob)
+    ws.keyframe_insert('location', frame=f)
 
 # WHY droplets as well as the jet: a bevel curve alone reads as a rod. Eight drops
 # on a staggered 9-frame cycle break the jet up and read as falling water.
@@ -704,9 +739,15 @@ cu.materials.append(M_STREAM)
 bpy.ops.object.light_add(type='POINT', location=(DC.x, DC.y - 0.02, DC.z + 0.05))
 pl = bpy.context.object
 pl.name = 'drum_light'
-pl.data.energy = 3.0
+pl.data.energy = 9.0
 pl.data.shadow_soft_size = 0.06
 pl.data.use_shadow = False
+bpy.ops.object.light_add(type='POINT', location=(DC.x, DC.y + 0.07, DC.z - 0.05))
+pf = bpy.context.object
+pf.name = 'drum_fill'
+pf.data.energy = 5.0
+pf.data.shadow_soft_size = 0.10
+pf.data.use_shadow = False
 
 # ---------------------------------------------------------------- floor
 bpy.ops.mesh.primitive_plane_add(size=24, location=(0, 0, 0))
@@ -936,6 +977,100 @@ if A.probe_shots:
         c = sc.camera
         print('SHOT f%03d cam=%s loc=(%.2f,%.2f,%.2f)' % (f, c.name, c.location.x,
               c.location.y, c.location.z))
+    sys.exit(0)
+
+if A.probe_near == 1:
+    from mathutils import Vector
+    sc.frame_set(A.probe_frame)
+    cam = sc.camera
+    M = cam.matrix_world.copy()
+    inv = M.inverted()
+    rows = []
+    for o in bpy.data.objects:
+        if o.type in ('CAMERA', 'EMPTY', 'LIGHT'):
+            continue
+        bb = [o.matrix_world @ Vector(c) for c in o.bound_box]
+        ctr = sum(bb, Vector()) / 8.0
+        d = (ctr - M.translation).length
+        l = inv @ ctr
+        rows.append((d, o.name, tuple(round(v, 2) for v in o.dimensions),
+                     round(-l.z, 2), round(l.x, 2), round(l.y, 2)))
+    rows.sort()
+    print('NEAR frame %d cam=%s' % (A.probe_frame, cam.name))
+    for r in rows[:12]:
+        print('NEAR d=%.2f %-20s dims=%s depth=%.2f x=%.2f y=%.2f' % r)
+    print('FAR top:')
+    for r in rows[-8:]:
+        print('FAR d=%.2f %-20s dims=%s depth=%.2f x=%.2f y=%.2f' % r)
+    print('BIG:')
+    for o in bpy.data.objects:
+        if o.type in ('CAMERA', 'EMPTY', 'LIGHT'):
+            continue
+        if max(o.dimensions) > 0.9:
+            bb = [o.matrix_world @ Vector(c) for c in o.bound_box]
+            ctr = sum(bb, Vector()) / 8.0
+            print('BIG %-20s dims=%s centre=(%.2f,%.2f,%.2f)' % (
+                o.name, tuple(round(v, 2) for v in o.dimensions), ctr.x, ctr.y, ctr.z))
+    sys.exit(0)
+
+if A.probe_near == 2:
+    from mathutils import Vector
+    from bpy_extras.object_utils import world_to_camera_view as w2c
+    sc.frame_set(A.probe_frame)
+    cam = sc.camera
+    print('PROJ frame %d cam=%s' % (A.probe_frame, cam.name))
+    _rows = []
+    for o in bpy.data.objects:
+        if o.type in ('CAMERA', 'EMPTY', 'LIGHT'):
+            continue
+        pts = []
+        for c in o.bound_box:
+            p = w2c(sc, cam, o.matrix_world @ Vector(c))
+            pts.append(p)
+        xs = [p.x for p in pts]
+        ys = [p.y for p in pts]
+        front = any(p.z > 0 for p in pts)
+        if not front:
+            continue
+        x0, x1, y0, y1 = min(xs), max(xs), min(ys), max(ys)
+        # top-centre band of the frame, normalized 0..1 with y up
+        _rows.append((y1, o.name, x0, x1, y0, min(p.z for p in pts), max(p.z for p in pts),
+                      tuple(round(v, 2) for v in o.dimensions)))
+    _rows.sort(reverse=True)
+    for y1, nm, x0, x1, y0, z0, z1, dm in _rows[:14]:
+        print('PROJ %-20s x %.2f..%.2f y %.2f..%.2f z %.2f..%.2f dims=%s' % (nm, x0, x1, y0, y1, z0, z1, dm))
+    sys.exit(0)
+
+if A.probe_near == 3:
+    sc.frame_set(A.probe_frame)
+    names = ('drum_root', 'drum_shell', 'drum_back', 'drum_boss', 'lip', 'bezel',
+             'baffle1', 'drum_pulley', 'drum_coll_wall', 'drum_coll_back',
+             'garment0', 'garment1', 'garment2', 'pool', 'splash', 'motor_root')
+    print('XFORM frame %d' % A.probe_frame)
+    for nm in names:
+        o = bpy.data.objects.get(nm)
+        if o is None:
+            print('XFORM %-16s MISSING' % nm)
+            continue
+        L = o.matrix_world.translation
+        print('XFORM %-16s parent=%-14s world=(%.3f, %.3f, %.3f) scale=%s' % (
+            nm, (o.parent.name if o.parent else '-'), L.x, L.y, L.z,
+            tuple(round(v, 3) for v in o.matrix_world.to_scale())))
+    sys.exit(0)
+
+if A.probe_near == 4:
+    from mathutils import Vector
+    sc.frame_set(A.probe_frame)
+    for nm in ('water', 'water_surface', 'drum_shell', 'splash'):
+        o = bpy.data.objects.get(nm)
+        if not o:
+            print('BOX %s MISSING' % nm); continue
+        bb = [o.matrix_world @ Vector(c) for c in o.bound_box]
+        print('BOX %-14s x %.3f..%.3f y %.3f..%.3f z %.3f..%.3f' % (
+            nm, min(v.x for v in bb), max(v.x for v in bb),
+            min(v.y for v in bb), max(v.y for v in bb),
+            min(v.z for v in bb), max(v.z for v in bb)))
+    print('BOX WATER_Z=%.3f DC=(%.3f,%.3f,%.3f) DR=%.3f' % (WATER_Z, DC.x, DC.y, DC.z, DR))
     sys.exit(0)
 
 if A.probe_water:

@@ -11,6 +11,16 @@ name: render-lookdev-stills
 
 on:
   workflow_dispatch:
+    inputs:
+      frames:
+        description: 'Comma-separated frames to render'
+        default: '20,70,120,165,230'
+      res:
+        description: 'Resolution, WxH'
+        default: '540x960'
+      samples:
+        description: 'EEVEE render samples'
+        default: '24'
 
 jobs:
   stills:
@@ -33,25 +43,28 @@ jobs:
           test -x /opt/blender-4.2.9-linux-x64/blender
           /opt/blender-4.2.9-linux-x64/blender -v
 
-      - name: Render the five lookdev stills
+      - name: Render the requested stills
         run: |
           mkdir -p lookdev
           LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1280x1024x24" \
             blender -b -noaudio --python washer_scene.py -- \
-              --res 540x960 \
-              --samples 6 \
+              --res "${{ github.event.inputs.res || '540x960' }}" \
+              --samples "${{ github.event.inputs.samples || '24' }}" \
               --shadow 2 \
-              --stills 20,70,120,165,230 \
+              --stills "${{ github.event.inputs.frames || '20,70,120,165,230' }}" \
               --out "$PWD/lookdev/look_"
           ls -la lookdev
 
       - name: Contact sheet
         run: |
-          ffmpeg -y -i lookdev/look_0020.png -i lookdev/look_0070.png \
-                   -i lookdev/look_0120.png -i lookdev/look_0165.png \
-                   -i lookdev/look_0230.png \
-            -filter_complex "[0:v][1:v][2:v][3:v][4:v]hstack=inputs=5" \
-            lookdev/contact_sheet.png
+          n=$(ls lookdev/look_*.png | wc -l)
+          if [ "$n" -lt 2 ]; then echo "only $n still, skipping contact sheet"; exit 0; fi
+          args=""; filt=""; i=0
+          for f in lookdev/look_*.png; do
+            args="$args -i $f"; filt="$filt[$i:v]"; i=$((i+1))
+          done
+          ffmpeg -y $args -filter_complex "${filt}hstack=inputs=$n" -frames:v 1 lookdev/contact_sheet.png
+          ls -la lookdev
 
       - uses: actions/upload-artifact@v4
         with:
