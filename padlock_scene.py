@@ -202,6 +202,15 @@ bpy.data.objects.remove(bore, do_unlink=True)
 # A wedge at an angle cut across the row and showed one pin at best.
 cut_with_plane(body, 0, 0.0, keep_positive=False)
 
+# WHY the body gets a bore for the shackle's long leg: without it the leg simply vanished
+# into solid brass, so the last frame read as a shackle hovering over the body. A real
+# padlock's long leg never leaves its bore, and the bore has to exist to be that bore.
+bpy.ops.mesh.primitive_cylinder_add(vertices=32, radius=LEG_R + 0.0004, depth=0.040,
+                                    location=(-LEG_X, 0.0, 0.000), rotation=(0, 0, 0))
+_legbore = bpy.context.object
+boolean_cut(body, _legbore)
+bpy.data.objects.remove(_legbore, do_unlink=True)
+
 # shackle: two legs + an arc, in the x-z plane
 def build_shackle():
     cu = bpy.data.curves.new('shackle_c', 'CURVE')
@@ -213,7 +222,10 @@ def build_shackle():
     sp = cu.splines.new('BEZIER')
     sp.bezier_points.add(4)
     top = 0.040
-    pts = [(-LEG_X, 0, 0.004), (-LEG_X, 0, top - 0.008),
+    # WHY the -X leg is longer: a real padlock's long leg never leaves its bore, and if
+    # both legs are the same length then either the shackle cannot open or both legs end
+    # in mid-air. This leg is the one that stays home.
+    pts = [(-LEG_X, 0, -0.014), (-LEG_X, 0, top - 0.008),
            (0, 0, top + 0.003), (LEG_X, 0, top - 0.008), (LEG_X, 0, 0.004)]
     for bp, co in zip(sp.bezier_points, pts):
         bp.co = co
@@ -439,7 +451,15 @@ for b in bolts:
 # shackle springs up
 OPEN_A, OPEN_B = 0.815, 0.885
 shackle.keyframe_insert('location', frame=B(OPEN_A))
-shackle.location.z += 0.020
+# WHY 0.012 and not 0.020: at 20 mm the legs' tips ended 3 mm above the body top, so the
+# last frame of the film showed a shackle floating with air under both legs. At 12 mm the
+# legs are still inside the body while the notches clear the withdrawn bolts, which is
+# what an open padlock actually looks like.
+# WHY 0.012: at 0.020 both legs ended above the body's top plane and the last frame read
+# as a shackle that had fallen off. At 0.012 the short leg's tip stays below the body's
+# top line and the long leg's tip is 2 mm down inside its bore, which is what an open
+# padlock looks like from this side.
+shackle.location.z += 0.012
 shackle.keyframe_insert('location', frame=B(OPEN_B))
 
 # ---------------------------------------------------------------- set + light
@@ -562,7 +582,7 @@ SHOTS = [
     ('s02_notch', -28,  10,  85, 0.9, 'pin0'),
     ('s03_legs',  -22,   6,  65, 1.4, 'mech'),
     ('s04_under', -40, -25,  60, 1.6, 'mech'),
-    ('s05_bores', -90,   0,  40, 0.8, 'plug'),
+    ('s05_bores', -85,   3,  60, 0.8, 'keyway'),
     ('s06_stack',   0,   4,  85, 1.1, 'pin2'),
     ('s07_all',     0,   4,  85, 2.0, 'mech'),
     ('s08_lift',    8,   4,  85, 1.2, 'mech'),
@@ -583,6 +603,9 @@ def _fit_objs(kind):
         return [bpy.data.objects['shackle']]
     if kind == 'plug':
         return [bpy.data.objects['plug']]
+    if kind == 'keyway':
+        _kw = [o for o in bpy.data.objects if o.name.startswith('keyway')]
+        return _kw or [bpy.data.objects['plug']]
     return [bpy.data.objects['body']]
 
 for _nm, _az, _el, _lens, _du, _kind in SHOTS:
@@ -636,7 +659,7 @@ def solve_cam(cam, objs, want=0.40):
 
 for _nm, _az, _el, _lens, _du, _kind in SHOTS:
     _objs = _fit_objs(_kind)
-    solve_cam(bpy.data.objects[_nm], _objs, 0.34 if _nm == 's01_wide' else 0.40)
+    solve_cam(bpy.data.objects[_nm], _objs, 0.34 if _nm in ('s01_wide', 's05_bores') else 0.40)
     _lo, _hi = _span(bpy.data.objects[_nm], _objs)
     _c = bpy.data.objects[_nm]
     print('CAMFIT %s y %.2f..%.2f dist=%.4f z=%.4f' % (_nm, _lo, _hi,
@@ -660,15 +683,16 @@ for _t, _nm in BEAT_CAM:
     _bench.keyframe_insert('hide_render', frame=B(_t))
 sc.camera = bpy.data.objects['s01_wide']
 
-# WHY shot 1 is solved to 0.34 and pushed to 0.40 and not the sheet's 2.6 to 2.1: the
-# band is the rule, and a subject solved to 40 percent fills the band exactly, so any push
-# at all would break it. Solving a little wide leaves room for the push to land on 0.40.
-_c1 = bpy.data.objects['s01_wide']
-_t1 = _c1.constraints[0].target
-_v1 = _c1.location - _t1.location
-_c1.keyframe_insert('location', frame=1)
-_c1.location = _t1.location + _v1 * 0.85
-_c1.keyframe_insert('location', frame=B(0.09))
+# WHY these two shots are solved to 0.34 and pushed to 0.40 and not the sheet's distances:
+# the band is the rule, and a subject solved to 40 percent fills the band exactly, so any
+# push at all would break it. Solving a little wide leaves room for the push to land on 0.40.
+for _nm, _f0, _f1, _k in (('s01_wide', 1, 0.09, 0.85), ('s05_bores', 0.28, 0.35, 0.85)):
+    _c = bpy.data.objects[_nm]
+    _t = _c.constraints[0].target
+    _v = _c.location - _t.location
+    _c.keyframe_insert('location', frame=B(_f0))
+    _c.location = _t.location + _v * _k
+    _c.keyframe_insert('location', frame=B(_f1))
 
 # ---------------------------------------------------------------- render settings
 sc.render.resolution_x = RX
