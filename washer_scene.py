@@ -856,9 +856,13 @@ SHOTS = [
     dict(name='S2_drum', f0=41, f1=96,
          cam0=(0.92, -1.18, 0.60), cam1=(1.10, -1.02, 0.58),
          tgt0=(0.0, 0.00, 0.48), tgt1=(0.02, 0.02, 0.47)),
+    # WHY this shot now sits almost on the drum axis: the first proof framed every
+    # shot from the front-left at 40 to 50 degrees off the bore, so the drum mouth was
+    # a sliver and the water inside it could not be seen at all. Looking down the bore
+    # is the only framing where the water and the garments are the subject.
     dict(name='S3_water', f0=97, f1=144,
-         cam0=(1.12, -1.00, 0.44), cam1=(1.16, -0.94, 0.38),
-         tgt0=(0.02, 0.02, 0.40), tgt1=(0.02, 0.02, 0.37)),
+         cam0=(0.12, -1.05, 0.60), cam1=(0.05, -0.78, 0.54),
+         tgt0=(0.00, 0.02, 0.47), tgt1=(0.00, 0.02, 0.44)),
     dict(name='S4_drive', f0=145, f1=186,
          cam0=(0.52, 1.85, 0.60), cam1=(0.47, 1.70, 0.52),
          tgt0=(0.06, 0.19, 0.34), tgt1=(0.06, 0.19, 0.30)),
