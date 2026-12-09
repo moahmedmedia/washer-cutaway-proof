@@ -244,7 +244,7 @@ M_STEEL = mat('drum', (0.50, 0.54, 0.60), rough=0.52, metal=0.65)
 M_STEEL2 = mat('steel2', (0.62, 0.64, 0.68), rough=0.24, metal=1.0)
 M_RUBBER = mat('rubber', (0.045, 0.048, 0.055), rough=0.75)
 M_GLASS = mat('glass', (0.80, 0.90, 0.95), rough=0.05, trans=0.0, alpha=0.10)
-M_WATER = mat('water', (0.02, 0.20, 0.38), rough=0.12, trans=0.35, ior=1.33)
+M_WATER = mat('water', (0.02, 0.22, 0.40), rough=0.06, trans=0.35, ior=1.33)
 M_STREAM = mat('stream', (0.55, 0.80, 0.95), rough=0.08, trans=0.0, alpha=0.62)
 M_MOTOR = mat('motor', (0.16, 0.17, 0.19), rough=0.35, metal=0.85)
 M_BELT = mat('belt', (0.07, 0.07, 0.08), rough=0.7)
@@ -586,12 +586,12 @@ ws.scale = (2 * WATER_HALF_X, 0.287, 1.0)
 bpy.ops.object.transform_apply(location=False, rotation=False, scale=True)
 ws.data.materials.append(M_WATER)
 _rt = bpy.data.textures.new('ripple', 'CLOUDS')
-_rt.noise_scale = 0.045
+_rt.noise_scale = 0.10
 _rt.noise_depth = 2
 _dm = ws.modifiers.new('disp', 'DISPLACE')
 _dm.texture = _rt
 _dm.texture_coords = 'OBJECT'
-_dm.strength = 0.010
+_dm.strength = 0.004
 _dm.mid_level = 0.5
 ripple_null = bpy.data.objects.new('ripple_null', None)
 bpy.context.collection.objects.link(ripple_null)
@@ -831,7 +831,7 @@ LOOP_CAM = (1.12, -1.52, 0.84)
 LOOP_TGT = (0.0, 0.02, 0.46)
 SHOTS = [
     dict(name='S1_shell', f0=1, f1=40,
-         cam0=LOOP_CAM, cam1=(1.02, -1.34, 0.68),
+         cam0=LOOP_CAM, cam1=(1.24, -1.02, 0.66),
          tgt0=LOOP_TGT, tgt1=(0.0, 0.02, 0.44)),
     dict(name='S2_drum', f0=41, f1=96,
          cam0=(0.92, -1.18, 0.60), cam1=(1.10, -1.02, 0.58),
@@ -884,7 +884,11 @@ for sh, c in zip(SHOTS, SHOT_CAMS):
     mk.camera = c
 
 # ---------------------------------------------------------------- build sequence
-key_scale(drum_root, [(1, 0.001), (24, 0.001), (32, 1.0)])
+# WHY no scale-in on the drum: it used to grow from 0.001 over frames 24-32, which
+# left S1 (frames 1-40) with an empty cavity and made the unparented water look like
+# a sheet hanging in the cabinet. It also broke the loop, since frame 1 and frame 240
+# have to match. The drum is full size from frame 1.
+drum_root.scale = (1.0, 1.0, 1.0)
 key_scale(motor_root, [(1, 0.001), (77, 0.001), (85, 1.0)])
 for f, v in ((1, 0.0005), (52, 0.0005), (68, 1.0)):
     water.scale = (v, v, v)
@@ -1071,6 +1075,21 @@ if A.probe_near == 4:
             min(v.y for v in bb), max(v.y for v in bb),
             min(v.z for v in bb), max(v.z for v in bb)))
     print('BOX WATER_Z=%.3f DC=(%.3f,%.3f,%.3f) DR=%.3f' % (WATER_Z, DC.x, DC.y, DC.z, DR))
+    sys.exit(0)
+
+if A.probe_near == 5:
+    from mathutils import Vector
+    for f in (1, 20, 70, 230):
+        sc.frame_set(f)
+        for i in range(3):
+            o = bpy.data.objects.get('garment%d' % i)
+            if not o:
+                print('GAR f%03d %d MISSING' % (f, i)); continue
+            bb = [o.matrix_world @ Vector(c) for c in o.bound_box]
+            ctr = sum(bb, Vector()) / 8.0
+            print('GAR f%03d garment%d c=(%.3f,%.3f,%.3f) hide=%s r=%.3f' % (
+                f, i, ctr.x, ctr.y, ctr.z, o.hide_render,
+                math.hypot(ctr.x - DC.x, ctr.z - DC.z)))
     sys.exit(0)
 
 if A.probe_water:
