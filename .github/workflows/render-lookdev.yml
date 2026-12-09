@@ -21,6 +21,12 @@ on:
       samples:
         description: 'EEVEE render samples'
         default: '24'
+      denoise:
+        description: 'OIDN denoise via compositor node, 0 or 1'
+        default: '0'
+      engine:
+        description: 'eevee or cycles'
+        default: 'eevee'
 
 jobs:
   stills:
@@ -50,6 +56,8 @@ jobs:
             blender -b -noaudio --python washer_scene.py -- \
               --res "${{ github.event.inputs.res || '540x960' }}" \
               --samples "${{ github.event.inputs.samples || '24' }}" \
+              --denoise "${{ github.event.inputs.denoise || '0' }}" \
+              --engine "${{ github.event.inputs.engine || 'eevee' }}" \
               --shadow 2 \
               --stills "${{ github.event.inputs.frames || '20,70,120,165,230' }}" \
               --out "$PWD/lookdev/look_"

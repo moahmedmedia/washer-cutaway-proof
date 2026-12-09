@@ -34,6 +34,8 @@ ap.add_argument('--raytrace', type=int, default=1)
 ap.add_argument('--exposure', type=float, default=0.0)
 ap.add_argument('--save-blend', default='')
 ap.add_argument('--build-only', type=int, default=0, help='1 = build the scene and exit, no render')
+ap.add_argument('--engine', default='eevee', help='eevee (default) or cycles, for the water comparison')
+ap.add_argument('--denoise', type=int, default=0, help='1 = OIDN denoise the render through a compositor node (EEVEE Next has no denoise toggle)')
 ap.add_argument('--cloth', type=int, default=0, help='0 = folded garments riding the drum (default), 1 = cloth sim if a cache exists, 2 = force the sim without a cache')
 ap.add_argument('--bake-cloth', type=int, default=0, help='1 = bake the cloth sim to cloth_cache/ and exit, no render')
 ap.add_argument('--bake-frames', type=int, default=0, help='limit the bake to N frames (0 = full clip)')
@@ -549,76 +551,86 @@ for o in [shell, back, boss, lip, pulley, pulley_rim] + baffles + ([] if USE_CLO
     o.matrix_parent_inverse = drum_root.matrix_world.inverted()
 
 # ---------------------------------------------------------------- water
+# WHY a D-shaped volume and not a sheet: the first version of this water was a single
+# zero-thickness arc surface sitting on the drum wall, plus a flat grid 2 mm above the
+# cabinet floor. Neither has a silhouette, so neither reads as a liquid at any sample
+# count in any engine. Water in a front-loader is a mass with a free surface: it fills
+# the bottom of the drum and the surface is the part you see move. So the cross-section
+# here is the region between the drum wall and a free-surface chord, extruded along the
+# drum axis and capped at both ends.
+#
+# WHY rotating this about the drum axis is safe: every wall-contact vertex is built at
+# exactly the drum radius, so rotating the volume about the same axis slides those
+# vertices along the wall instead of pushing them through it. That is what lets the
+# free surface tilt and ride up one wall without the water escaping the machine, which
+# is the failure the old tilt-and-bob version was working around.
+WATER_R = 0.205
+WATER_DEPTH = 0.075                 # waterline sits this far below the drum centre
 def build_water():
-    t0 = math.acos(0.075 / 0.205)
-    R = 0.205
-    n = 28
-    ys = (-0.145, 0.142)
+    R = WATER_R
+    t0 = math.acos(WATER_DEPTH / R)
+    NA = 40                          # segments along the wall arc
+    NC = 26                          # segments across the free surface
+    ys = (-0.150, 0.148)             # front and rear faces of the volume
+    arc = [(R * math.sin(-t0 + 2 * t0 * i / NA), -R * math.cos(-t0 + 2 * t0 * i / NA))
+           for i in range(NA + 1)]
+    ax, az = arc[-1]
+    bx, bz = arc[0]
+    surf = [(ax + (bx - ax) * (j / NC), az + (bz - az) * (j / NC)) for j in range(1, NC)]
+    loop = arc + surf                # closed D, wall arc then free surface back
+    n = len(loop)
     verts, faces = [], []
-    for k, y in enumerate(ys):
-        for i in range(n + 1):
-            t = -t0 + 2 * t0 * i / n
-            verts.append((R * math.sin(t), y - DC.y, -R * math.cos(t) + 0.095 - 0.095))
-    # arc wall verts are in drum-local space with z relative to the pool surface
+    for y in ys:
+        for (x, z) in loop:
+            verts.append((x, y, z))
     for i in range(n):
-        a0, a1 = i, i + 1
-        b0, b1 = (n + 1) + i, (n + 1) + i + 1
-        faces.append((a0, a1, b1, b0))
-    faces.append(tuple(range(n + 1)))                       # rear cap
-    faces.append(tuple(range(n + 1, 2 * (n + 1)))[::-1])    # front cap
+        a, b = i, (i + 1) % n
+        faces.append((a, b, b + n, a + n))
+    faces.append(tuple(range(n))[::-1])
+    faces.append(tuple(range(n, 2 * n)))
     me = bpy.data.meshes.new('water')
-    me.from_pydata([(v[0], v[1], v[2]) for v in verts], [], faces)
+    me.from_pydata(verts, [], faces)
     me.validate()
-    ob = bpy.data.objects.new('water', me)
+    ob = bpy.data.objects.new('water_surface', me)
     bpy.context.collection.objects.link(ob)
     ob.data.materials.append(M_WATER)
-    # WHY WATER_Z + 0.075: the arc is built with its top edge 0.075 below the
-    # object origin, so the origin has to sit that far above the surface level for
-    # the trough to reach the waterline. Without it the sheet floats over a gap.
-    ob.location = (DC.x, DC.y, WATER_Z + 0.075)
+    ob.location = (DC.x, DC.y, DC.z)
+    # the free-surface vertices get their own group so the ripple only moves the water
+    # you can see and leaves the wall contact exactly on the wall
+    vg = ob.vertex_groups.new(name='surf')
+    surf_idx = [k * n + i for k in (0, 1) for i in range(NA + 1, n)]
+    vg.add(surf_idx, 1.0, 'REPLACE')
+    _rt = bpy.data.textures.new('ripple', 'CLOUDS')
+    _rt.noise_scale = 0.045
+    _rt.noise_depth = 2
+    _dm = ob.modifiers.new('disp', 'DISPLACE')
+    _dm.texture = _rt
+    _dm.texture_coords = 'OBJECT'
+    _dm.strength = 0.010
+    _dm.mid_level = 0.5
+    _dm.vertex_group = 'surf'
+    ripple_null = bpy.data.objects.new('ripple_null', None)
+    bpy.context.collection.objects.link(ripple_null)
+    ripple_null.location = (DC.x, DC.y, DC.z)
+    _dm.texture_coords_object = ripple_null
+    for f, v in ((1, 0.0), (F_END, 3.2)):
+        ripple_null.location = (DC.x + v * 0.04, DC.y, DC.z + v * 0.03)
+        ripple_null.keyframe_insert('location', frame=f)
     return finish(ob, 0.0, smooth=True)
 
 water = build_water()
 
 # ---- water motion -------------------------------------------------------
-# WHY a separate surface object: the pool body is a closed volume with flat caps and
-# cannot ripple. A subdivided grid 2 mm above the body's top face takes a Displace
-# driven by a Clouds texture; an animated empty slides the pattern so the surface
-# actually moves rather than sitting still.
-WATER_HALF_X = 0.205 * math.sin(math.acos(0.075 / 0.205))
-bpy.ops.mesh.primitive_grid_add(x_subdivisions=26, y_subdivisions=18, size=1.0,
-                                location=(DC.x, DC.y - 0.0015, WATER_Z + 0.002))
-ws = bpy.context.object
-ws.name = 'water_surface'
-ws.scale = (2 * WATER_HALF_X, 0.287, 1.0)
-bpy.ops.object.transform_apply(location=False, rotation=False, scale=True)
-ws.data.materials.append(M_WATER)
-_rt = bpy.data.textures.new('ripple', 'CLOUDS')
-_rt.noise_scale = 0.10
-_rt.noise_depth = 2
-_dm = ws.modifiers.new('disp', 'DISPLACE')
-_dm.texture = _rt
-_dm.texture_coords = 'OBJECT'
-_dm.strength = 0.004
-_dm.mid_level = 0.5
-ripple_null = bpy.data.objects.new('ripple_null', None)
-bpy.context.collection.objects.link(ripple_null)
-ripple_null.location = (DC.x, DC.y, WATER_Z)
-_dm.texture_coords_object = ripple_null
-for f, v in ((1, 0.0), (F_END, 2.4)):
-    ripple_null.location = (DC.x + v * 0.05, DC.y + v * 0.04, WATER_Z)
-    ripple_null.keyframe_insert('location', frame=f)
-
-# WHY slosh the container instead of simulating shallow water: a real fluid sim is
-# out of scope for this proof, so the pool tilts a few degrees against the drum's
-# rotation and the surface bobs. At this scale it reads as moving water.
-# WHY a bob and not a tilt: tilting the flat surface swung its corners through the
-# drum wall, which read as water escaping the machine. The surface stays level and
-# bobs a millimetre or two; the ripple texture does the motion.
-for f in range(97, F_END + 1, 6):
-    bob = 0.0015 * math.sin((f - 97) / 23.0 * 2 * math.pi)
-    ws.location = (DC.x, DC.y - 0.0015, WATER_Z + 0.002 + bob)
-    ws.keyframe_insert('location', frame=f)
+# The surface tilts and rides up the wall, and the whole mass lags the drum. Periods
+# are whole fractions of the clip so frame 240 lands back on frame 1 and the clip loops.
+for f in range(1, F_END + 1, 4):
+    u = (f - 1) / float(F_END - 1)
+    tilt = math.radians(7.0) * math.sin(2 * math.pi * (3.0 * u)) \
+         + math.radians(2.5) * math.sin(2 * math.pi * (7.0 * u) + 0.7)
+    water.rotation_euler = (0.0, tilt, 0.0)
+    water.keyframe_insert('rotation_euler', index=1, frame=f)
+    water.location = (DC.x, DC.y, DC.z + 0.0016 * math.sin(2 * math.pi * (5.0 * u)))
+    water.keyframe_insert('location', frame=f)
 
 # WHY droplets as well as the jet: a bevel curve alone reads as a rod. Eight drops
 # on a staggered 9-frame cycle break the jet up and read as falling water.
@@ -907,21 +919,21 @@ for f, v in ((1, 0.0), (44, 0.0), (52, 1.0)):
     cu.bevel_factor_end = v
     cu.keyframe_insert('bevel_factor_end', frame=f)
 
-# spin: drum ~0.85 rev/s, eased in
+# spin: drum ~0.85 rev/s, constant from frame 1
+# WHY from frame 1 and not from 88: the static proof held the drum still for the
+# first 3.7 s, which is most of a short clip, and a still drum is the single biggest
+# reason the clip read as a photograph of a machine rather than a working one.
 # WHY an integer number of turns: the clip is meant to loop, so the drum must come
-# back to the same angle at frame 240 as at frame 1. 8 turns over the spin window
+# back to the same angle at frame 240 as at frame 1. 8 turns over the whole clip
 # is about 75 rpm, a plausible wash speed, and lands exactly on 2*pi*8.
-d0, d1 = 88, F_END
+d0, d1 = 1, F_END
 TURNS_DRUM = 8.0
 v_drum = 2 * math.pi * TURNS_DRUM / (d1 - d0)
-k1 = 110
 BELT_RATIO = 0.145 / 0.034
-for f, rot in ((d0, 0.0), (k1, -v_drum * (k1 - d0)),
-               (d1, -v_drum * (d1 - d0))):
+for f, rot in ((d0, 0.0), (d1, -v_drum * (d1 - d0))):
     drum_root.rotation_euler = (0, rot, 0)
     drum_root.keyframe_insert('rotation_euler', index=1, frame=f)
-for f, rot in ((d0, 0.0), (k1, -v_drum * BELT_RATIO * (k1 - d0)),
-               (d1, -v_drum * BELT_RATIO * (d1 - d0))):
+for f, rot in ((d0, 0.0), (d1, -v_drum * BELT_RATIO * (d1 - d0))):
     motor_root.rotation_euler = (0, rot, 0)
     motor_root.keyframe_insert('rotation_euler', index=1, frame=f)
 # belt has no ribs to animate; it is carried by the pulleys
@@ -937,7 +949,25 @@ for ob in (drum_root, motor_root):
 sc.render.resolution_x = RX
 sc.render.resolution_y = RY
 sc.render.resolution_percentage = 100
-sc.render.engine = 'BLENDER_EEVEE_NEXT'
+if A.engine == 'cycles':
+    # WHY cycles exists here at all: only to price the water question. EEVEE cannot
+    # refract through the glass door and the water surface at once, so if water has to
+    # look right, this is the engine that would do it, and the cost decides the plan.
+    sc.render.engine = 'CYCLES'
+    sc.cycles.device = 'CPU'
+    sc.cycles.samples = A.samples
+    try:
+        sc.cycles.use_denoising = True
+        sc.cycles.denoiser = 'OPENIMAGEDENOISE'
+    except Exception:
+        pass
+    try:
+        sc.cycles.use_adaptive_sampling = True
+        sc.cycles.adaptive_threshold = 0.05
+    except Exception:
+        pass
+else:
+    sc.render.engine = 'BLENDER_EEVEE_NEXT'
 ee = sc.eevee
 ee.taa_render_samples = A.samples
 try:
@@ -979,6 +1009,29 @@ sc.render.image_settings.compression = 40
 sc.frame_start = A.start
 sc.frame_end = A.end
 sc.render.filepath = A.out
+
+# WHY a compositor node and not a render setting: EEVEE Next in 4.2 exposes no
+# denoise toggle at all (checked against the build: the eevee RNA has taa_samples,
+# sss_samples, volumetric samples and bokeh_denoise_fac, and nothing else). The only
+# denoiser reachable from EEVEE is OpenImageDenoise as a compositor node, which
+# denoises the finished frame as an image. It has no normals or albedo to work from
+# unless they are passed in, so it is a weaker denoise than Cycles' own OIDN pass.
+if A.denoise:
+    sc.use_nodes = True
+    nt = sc.node_tree
+    for n in list(nt.nodes):
+        nt.nodes.remove(n)
+    _rl = nt.nodes.new('CompositorNodeRLayers')
+    _dn = nt.nodes.new('CompositorNodeDenoise')
+    _cp = nt.nodes.new('CompositorNodeComposite')
+    for attr, val in (('prefilter', 'ACCURATE'), ('use_denoising_prefilter', True)):
+        try:
+            setattr(_dn, attr, val)
+        except Exception:
+            pass
+    nt.links.new(_rl.outputs['Image'], _dn.inputs['Image'])
+    nt.links.new(_dn.outputs['Image'], _cp.inputs['Image'])
+    print('DENOISE on, node=%s' % _dn.bl_idname)
 
 if A.save_blend:
     bpy.ops.wm.save_as_mainfile(filepath=A.save_blend)
@@ -1118,10 +1171,30 @@ if A.probe_near == 6:
                 nm, pr.x, pr.y, pr.z, tuple(round(v, 3) for v in o.dimensions)))
     sys.exit(0)
 
+if A.probe_near == 7:
+    from mathutils import Vector
+    from bpy_extras.object_utils import world_to_camera_view as w2c
+    sc.frame_set(A.probe_frame)
+    cam = sc.camera
+    names = ('motor', 'motor_pulley', 'motor_pulley_rim', 'belt', 'drum_pulley',
+             'drum_pulley_rim', 'drum_coll_wall', 'drum_coll_back', 'motor_root')
+    print('DRIVE frame %d cam=%s' % (A.probe_frame, cam.name))
+    for nm in names:
+        o = bpy.data.objects.get(nm)
+        if not o:
+            print('DRIVE %-18s MISSING' % nm); continue
+        bb = [o.matrix_world @ Vector(c) for c in o.bound_box]
+        ctr = sum(bb, Vector()) / 8.0
+        pr = w2c(sc, cam, ctr)
+        print('DRIVE %-18s ndc x=%.2f y=%.2f depth=%.2f dims=%s hide=%s mat=%s' % (
+            nm, pr.x, pr.y, pr.z, tuple(round(v, 3) for v in o.dimensions),
+            o.hide_render, (o.data.materials[0].name if o.type == 'MESH' and o.data.materials else '-')))
+    sys.exit(0)
+
 if A.probe_water:
     for f in (100, 112, 124, 136):
         sc.frame_set(f)
-        ev = ws.evaluated_get(bpy.context.evaluated_depsgraph_get())
+        ev = water.evaluated_get(bpy.context.evaluated_depsgraph_get())
         me = ev.to_mesh()
         zs = [v.co.z for v in me.vertices]
         print('WATER f%03d surf z %.4f..%.4f spread %.4f splash %.2f' % (
