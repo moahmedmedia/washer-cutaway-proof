@@ -29,7 +29,8 @@ jobs:
             https://download.blender.org/release/Blender4.2/blender-4.2.9-linux-x64.tar.xz
           sudo tar -xf /tmp/blender.tar.xz -C /opt
           echo "/opt/blender-4.2.9-linux-x64" >> "$GITHUB_PATH"
-          blender -v
+          test -x /opt/blender-4.2.9-linux-x64/blender
+          /opt/blender-4.2.9-linux-x64/blender -v
 
       - name: Render 240 frames (1080x1920, EEVEE, 6 samples, cast shadows on)
         run: |
