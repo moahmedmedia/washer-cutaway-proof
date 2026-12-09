@@ -44,7 +44,12 @@ ap.add_argument('--shadow', type=int, default=2)
 A = ap.parse_args(sys.argv[sys.argv.index('--') + 1:] if '--' in sys.argv else [])
 
 RX, RY = (int(v) for v in A.res.split('x'))
-F_END = A.end
+# WHY this is the film length and NOT A.end: B() maps every beat to a frame from F_END,
+# so a chunk rendered with --start 199 --end 396 re-timed the whole film into 198 frames
+# instead of rendering frames 199-396 of the film. Measured on the four dispatched chunks:
+# --start 380 --end 381 put s02_notch at frame 35 and s12_orbit at 339, so every camera and
+# every keyframe was compressed into the chunk's own range and the chunks were useless.
+F_END = 789
 
 def B(t):
     """beat fraction to frame"""
@@ -792,6 +797,7 @@ for _c in [o for o in bpy.data.objects if o.type=='CAMERA']:
           'clip', round(_c.data.clip_start,4), round(_c.data.clip_end,1))
 print('CAMDBG cameras=%s meshes=%d' % ([o.name for o in bpy.data.objects if o.type=='CAMERA'],
       len([o for o in bpy.data.objects if o.type=='MESH'])))
+print('MARKERS ' + ' '.join('%s=%d' % (m.name, m.frame) for m in sorted(sc.timeline_markers, key=lambda m: m.frame)))
 print('BUILD OK objects=%d' % len(bpy.data.objects))
 if A.build_only:
     sys.exit(0)
