@@ -244,14 +244,16 @@ M_STEEL = mat('drum', (0.50, 0.54, 0.60), rough=0.52, metal=0.65)
 M_STEEL2 = mat('steel2', (0.62, 0.64, 0.68), rough=0.24, metal=1.0)
 M_RUBBER = mat('rubber', (0.045, 0.048, 0.055), rough=0.75)
 M_GLASS = mat('glass', (0.80, 0.90, 0.95), rough=0.05, trans=0.0, alpha=0.10)
-M_WATER = mat('water', (0.02, 0.22, 0.40), rough=0.06, trans=0.35, ior=1.33)
+M_WATER = mat('water', (0.01, 0.15, 0.28), rough=0.06, trans=0.30, ior=1.33)
 M_STREAM = mat('stream', (0.55, 0.80, 0.95), rough=0.08, trans=0.0, alpha=0.62)
 M_MOTOR = mat('motor', (0.16, 0.17, 0.19), rough=0.35, metal=0.85)
 M_BELT = mat('belt', (0.07, 0.07, 0.08), rough=0.7)
 M_FLOOR = mat('floor', (0.10, 0.105, 0.115), rough=0.32)
-CLOTH = [mat('c1', (0.90, 0.90, 0.88), rough=0.85),
-         mat('c2', (0.30, 0.52, 0.66), rough=0.85),
-         mat('c3', (0.60, 0.40, 0.34), rough=0.9),
+# WHY darker and more saturated than a real garment: the drum lights wash pale cloth
+# out to white at phone size, and the point is that a viewer reads clothes at a glance.
+CLOTH = [mat('c1', (0.80, 0.80, 0.78), rough=0.85),
+         mat('c2', (0.16, 0.32, 0.50), rough=0.85),
+         mat('c3', (0.44, 0.16, 0.15), rough=0.9),
          mat('c4', (0.55, 0.60, 0.45), rough=0.85),
          mat('c5', (0.85, 0.72, 0.35), rough=0.85)]
 
