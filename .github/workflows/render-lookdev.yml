@@ -1,0 +1,58 @@
+name: render-lookdev-stills
+
+# Lookdev run. Renders five stills instead of the full clip, so every framing
+# question is answered in minutes rather than a 300-minute job.
+#
+# Frames: 20 (S1 shell), 70 (S2 drum), 120 (S3 water), 165 (S4 drive), 230 (S5 running).
+# 540x960, cast shadows ON, six samples. Same scene file as the full render, no edits.
+#
+# Public repository, so the minutes are free. Trigger from the Actions tab.
+# Run this first. Fire render.yml only once these stills have been seen.
+
+on:
+  workflow_dispatch:
+
+jobs:
+  stills:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Blender 4.2.9 LTS and headless GL
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            xvfb libgl1-mesa-dri libglx-mesa0 libegl-mesa0 \
+            libxi6 libxxf86vm1 libxfixes3 libxrender1 libgomp1 ffmpeg
+          curl -sSL -o /tmp/blender.tar.xz \
+            https://download.blender.org/release/Blender4.2/blender-4.2.9-linux-x64.tar.xz
+          sudo tar -xf /tmp/blender.tar.xz -C /opt
+          echo "/opt/blender-4.2.9-linux-x64" >> "$GITHUB_PATH"
+          blender -v
+
+      - name: Render the five lookdev stills
+        run: |
+          mkdir -p lookdev
+          LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1280x1024x24" \
+            blender -b -noaudio --python washer_scene.py -- \
+              --res 540x960 \
+              --samples 6 \
+              --shadow 2 \
+              --stills 20,70,120,165,230 \
+              --out "$PWD/lookdev/look_"
+          ls -la lookdev
+
+      - name: Contact sheet
+        run: |
+          ffmpeg -y -i lookdev/look_0020.png -i lookdev/look_0070.png \
+                   -i lookdev/look_0120.png -i lookdev/look_0165.png \
+                   -i lookdev/look_0230.png \
+            -filter_complex "[0:v][1:v][2:v][3:v][4:v]hstack=inputs=5" \
+            lookdev/contact_sheet.png
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: washer-lookdev-stills
+          path: lookdev/
+          retention-days: 30

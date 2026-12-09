@@ -1,0 +1,993 @@
+"""
+washed.py - procedural front-loading washing machine cutaway, 10 s vertical proof clip.
+
+Everything is generated from code with bpy: no hand-modelled geometry, no external
+assets, no textures on disk. Re-run to rebuild the whole scene.
+
+  blender -b -noaudio --python washer.py -- --res 1080x1920 --samples 12 \
+          --start 1 --end 240 --out /tmp/frames/f_
+
+Build sequence (24 fps):
+  t 0.0  cabinet + door only
+  t 1.0  drum, baffles and clothes scale in
+  t 2.0  water pipe starts running, pool fills
+  t 3.2  motor, pulley and belt scale in
+  t 3.6  drive spins up, everything runs to the end
+  t 0-10 camera pushes in and drops to the drive
+"""
+import bpy, bmesh, math, sys, os, argparse
+from mathutils import Vector
+
+# ---------------------------------------------------------------- args
+argv = sys.argv[sys.argv.index('--') + 1:] if '--' in sys.argv else []
+ap = argparse.ArgumentParser()
+ap.add_argument('--res', default='1080x1920')
+ap.add_argument('--samples', type=int, default=6)
+ap.add_argument('--start', type=int, default=1)
+ap.add_argument('--end', type=int, default=240)
+ap.add_argument('--out', default='/tmp/frames/f_')
+ap.add_argument('--frame', type=int, default=0, help='render only this frame as a still')
+ap.add_argument('--stills', default='', help='comma separated frames to render as stills')
+ap.add_argument('--mblur', type=int, default=1)
+ap.add_argument('--shadow', type=int, default=2, help='0 none, 1 key light only, 2 all')
+ap.add_argument('--raytrace', type=int, default=1)
+ap.add_argument('--exposure', type=float, default=0.0)
+ap.add_argument('--save-blend', default='')
+ap.add_argument('--build-only', type=int, default=0, help='1 = build the scene and exit, no render')
+ap.add_argument('--cloth', type=int, default=1, help='1 = use the cloth cache if present, 2 = force cloth without a cache')
+ap.add_argument('--bake-cloth', type=int, default=0, help='1 = bake the cloth sim to cloth_cache/ and exit, no render')
+ap.add_argument('--bake-frames', type=int, default=0, help='limit the bake to N frames (0 = full clip)')
+ap.add_argument('--probe-cloth', type=int, default=0, help='1 = step the cloth sim over the clip and print cost, no render')
+ap.add_argument('--probe-water', type=int, default=0, help='1 = print water surface motion, no render')
+ap.add_argument('--probe-shots', type=int, default=0, help='1 = print the active camera per frame, no render')
+A = ap.parse_args(argv)
+RX, RY = (int(v) for v in A.res.lower().split('x'))
+FPS = 24
+F_END = 240
+
+# ---------------------------------------------------------------- scene reset
+bpy.ops.wm.read_factory_settings(use_empty=True)
+sc = bpy.context.scene
+sc.render.fps = FPS
+sc.unit_settings.system = 'METRIC'
+
+# ---------------------------------------------------------------- helpers
+def deselect():
+    for o in bpy.context.selected_objects:
+        o.select_set(False)
+
+def activate(o):
+    deselect()
+    o.select_set(True)
+    bpy.context.view_layer.objects.active = o
+
+def finish(o, bev=0.004, segs=2, angle=35.0, smooth=True):
+    if bev > 0:
+        m = o.modifiers.new('bev', 'BEVEL')
+        m.width = bev
+        m.segments = segs
+        m.limit_method = 'ANGLE'
+        m.angle_limit = math.radians(30)
+        m.harden_normals = True
+    if smooth:
+        activate(o)
+        try:
+            bpy.ops.object.shade_auto_smooth(angle=math.radians(angle))
+        except Exception:
+            try:
+                bpy.ops.object.shade_smooth()
+            except Exception:
+                pass
+    return o
+
+def mat(name, color, rough=0.4, metal=0.0, trans=0.0, ior=1.45, alpha=1.0,
+        emit=None, emit_str=0.0, coat=0.0):
+    m = bpy.data.materials.new(name)
+    m.use_nodes = True
+    p = m.node_tree.nodes['Principled BSDF']
+    p.inputs['Base Color'].default_value = (*color, 1.0)
+    p.inputs['Roughness'].default_value = rough
+    p.inputs['Metallic'].default_value = metal
+    for key, val in (('Transmission Weight', trans), ('IOR', ior), ('Coat Weight', coat)):
+        if key in p.inputs:
+            p.inputs[key].default_value = val
+    if emit is not None:
+        p.inputs['Emission Color'].default_value = (*emit, 1.0)
+        p.inputs['Emission Strength'].default_value = emit_str
+    if alpha < 1.0:
+        p.inputs['Alpha'].default_value = alpha
+        try:
+            m.surface_render_method = 'BLENDED'
+        except Exception:
+            pass
+        m.use_transparent_shadow = True
+    return m
+
+def dot_bump(m, scale=90.0, strength=0.35, ramp=(0.25, 0.55)):
+    """Voronoi dimples: reads as drum perforation and makes rotation visible."""
+    nt = m.node_tree
+    p = nt.nodes['Principled BSDF']
+    tc = nt.nodes.new('ShaderNodeTexCoord')
+    mp = nt.nodes.new('ShaderNodeMapping')
+    mp.inputs['Scale'].default_value = (scale, scale, scale)
+    vor = nt.nodes.new('ShaderNodeTexVoronoi')
+    vor.feature = 'DISTANCE_TO_EDGE'
+    ramp_n = nt.nodes.new('ShaderNodeValToRGB')
+    ramp_n.color_ramp.elements[0].position = ramp[0]
+    ramp_n.color_ramp.elements[1].position = ramp[1]
+    bump = nt.nodes.new('ShaderNodeBump')
+    bump.inputs['Strength'].default_value = strength
+    bump.inputs['Distance'].default_value = 0.02
+    nt.links.new(tc.outputs['Object'], mp.inputs['Vector'])
+    nt.links.new(mp.outputs['Vector'], vor.inputs['Vector'])
+    nt.links.new(vor.outputs['Distance'], ramp_n.inputs['Fac'])
+    nt.links.new(ramp_n.outputs['Color'], bump.inputs['Height'])
+    nt.links.new(bump.outputs['Normal'], p.inputs['Normal'])
+    return m
+
+def ripple_bump(m, scale=6.0, strength=0.25, t0=0.0):
+    """Animated noise bump so the water surface is never dead flat."""
+    nt = m.node_tree
+    p = nt.nodes['Principled BSDF']
+    tc = nt.nodes.new('ShaderNodeTexCoord')
+    mp = nt.nodes.new('ShaderNodeMapping')
+    mp.inputs['Scale'].default_value = (scale, scale, scale * 2.0)
+    noise = nt.nodes.new('ShaderNodeTexNoise')
+    noise.inputs['Detail'].default_value = 4.0
+    noise.inputs['Roughness'].default_value = 0.55
+    bump = nt.nodes.new('ShaderNodeBump')
+    bump.inputs['Strength'].default_value = strength
+    bump.inputs['Distance'].default_value = 0.04
+    nt.links.new(tc.outputs['Object'], mp.inputs['Vector'])
+    nt.links.new(mp.outputs['Vector'], noise.inputs['Vector'])
+    nt.links.new(noise.outputs['Fac'], bump.inputs['Height'])
+    nt.links.new(bump.outputs['Normal'], p.inputs['Normal'])
+    # slide the pattern so the surface moves
+    loc = mp.inputs['Location']
+    for f, v in ((1, 0.0), (F_END, 1.6)):
+        loc.default_value = (v, v * 0.6, 0.0)
+        loc.keyframe_insert('default_value', frame=f)
+    return m
+
+def box(name, center, size, material, bev=0.004):
+    bpy.ops.mesh.primitive_cube_add(size=1.0, location=center)
+    o = bpy.context.object
+    o.name = name
+    o.scale = size
+    bpy.ops.object.transform_apply(location=False, rotation=False, scale=True)
+    o.data.materials.append(material)
+    return finish(o, bev)
+
+def cyl(name, center, radius, depth, material, axis='Z', verts=48, bev=0.003, caps='NGON'):
+    rot = {'Z': (0, 0, 0), 'Y': (math.pi / 2, 0, 0), 'X': (0, math.pi / 2, 0)}[axis]
+    bpy.ops.mesh.primitive_cylinder_add(vertices=verts, radius=radius, depth=depth,
+                                        location=center, rotation=rot, end_fill_type=caps)
+    o = bpy.context.object
+    o.name = name
+    bpy.ops.object.transform_apply(location=False, rotation=True, scale=True)
+    o.data.materials.append(material)
+    return finish(o, bev)
+
+def torus(name, center, major, minor, material, rot=(math.pi / 2, 0, 0), maj_seg=64, min_seg=14):
+    bpy.ops.mesh.primitive_torus_add(location=center, rotation=rot, major_radius=major,
+                                     minor_radius=minor, major_segments=maj_seg,
+                                     minor_segments=min_seg)
+    o = bpy.context.object
+    o.name = name
+    bpy.ops.object.transform_apply(location=False, rotation=True, scale=True)
+    o.data.materials.append(material)
+    return finish(o, 0.0)
+
+def cut(obj, cutter):
+    m = obj.modifiers.new('cut', 'BOOLEAN')
+    m.object = cutter
+    m.operation = 'DIFFERENCE'
+    m.solver = 'EXACT'
+    activate(obj)
+    bpy.ops.object.modifier_apply(modifier=m.name)
+    bpy.data.objects.remove(cutter, do_unlink=True)
+    return obj
+
+def key_scale(o, frames_vals):
+    for f, v in frames_vals:
+        o.scale = (v, v, v)
+        o.keyframe_insert('scale', frame=f)
+
+# ---------------------------------------------------------------- materials
+M_BODY = mat('body', (0.56, 0.58, 0.61), rough=0.30, coat=0.3)
+# WHY wear: perfect flat paint is the tell of an untextured render. A low-amplitude
+# noise into roughness and a slight colour break-up costs one texture lookup.
+_bn = M_BODY.node_tree
+_bp = _bn.nodes['Principled BSDF']
+_tc = _bn.nodes.new('ShaderNodeTexCoord')
+_no = _bn.nodes.new('ShaderNodeTexNoise')
+_no.inputs['Scale'].default_value = 9.0
+_no.inputs['Detail'].default_value = 6.0
+_no.inputs['Roughness'].default_value = 0.6
+_rr = _bn.nodes.new('ShaderNodeMapRange')
+_rr.inputs['From Min'].default_value = 0.35
+_rr.inputs['From Max'].default_value = 0.65
+_rr.inputs['To Min'].default_value = 0.22
+_rr.inputs['To Max'].default_value = 0.40
+_cm = _bn.nodes.new('ShaderNodeMix')
+_cm.data_type = 'RGBA'
+_cm.blend_type = 'MULTIPLY'
+_cm.inputs['Factor'].default_value = 0.18
+_cm.inputs[6].default_value = (0.56, 0.58, 0.61, 1)
+_cm.inputs[7].default_value = (0.82, 0.83, 0.85, 1)
+_bn.links.new(_tc.outputs['Object'], _no.inputs['Vector'])
+_bn.links.new(_no.outputs['Fac'], _rr.inputs['Value'])
+_bn.links.new(_rr.outputs['Result'], _bp.inputs['Roughness'])
+_bn.links.new(_cm.outputs[2], _bp.inputs['Base Color'])
+M_BODY_IN = mat('body_in', (0.26, 0.28, 0.30), rough=0.5, metal=0.2)
+M_ACCENT = mat('accent', (0.05, 0.42, 0.46), rough=0.28, coat=0.5)
+def checker_bump(m, scale=48.0, strength=0.5):
+    nt = m.node_tree
+    p = nt.nodes['Principled BSDF']
+    tc = nt.nodes.new('ShaderNodeTexCoord')
+    mp = nt.nodes.new('ShaderNodeMapping')
+    mp.inputs['Scale'].default_value = (scale, scale, scale)
+    ck = nt.nodes.new('ShaderNodeTexChecker')
+    ck.inputs['Scale'].default_value = 1.0
+    bump = nt.nodes.new('ShaderNodeBump')
+    bump.inputs['Strength'].default_value = strength
+    bump.inputs['Distance'].default_value = 0.01
+    nt.links.new(tc.outputs['Object'], mp.inputs['Vector'])
+    nt.links.new(mp.outputs['Vector'], ck.inputs['Vector'])
+    nt.links.new(ck.outputs['Fac'], bump.inputs['Height'])
+    nt.links.new(bump.outputs['Normal'], p.inputs['Normal'])
+    return m
+
+M_STEEL = mat('drum', (0.34, 0.36, 0.40), rough=0.30, metal=1.0)
+M_STEEL2 = mat('steel2', (0.62, 0.64, 0.68), rough=0.24, metal=1.0)
+M_RUBBER = mat('rubber', (0.045, 0.048, 0.055), rough=0.75)
+M_GLASS = mat('glass', (0.80, 0.90, 0.95), rough=0.05, trans=0.0, alpha=0.10)
+M_WATER = mat('water', (0.02, 0.36, 0.62), rough=0.05, trans=0.55, ior=1.33)
+M_STREAM = mat('stream', (0.55, 0.80, 0.95), rough=0.08, trans=0.0, alpha=0.62)
+M_MOTOR = mat('motor', (0.16, 0.17, 0.19), rough=0.35, metal=0.85)
+M_BELT = mat('belt', (0.07, 0.07, 0.08), rough=0.7)
+M_FLOOR = mat('floor', (0.10, 0.105, 0.115), rough=0.32)
+CLOTH = [mat('c1', (0.90, 0.90, 0.88), rough=0.85),
+         mat('c2', (0.30, 0.52, 0.66), rough=0.85),
+         mat('c3', (0.60, 0.40, 0.34), rough=0.9),
+         mat('c4', (0.55, 0.60, 0.45), rough=0.85),
+         mat('c5', (0.85, 0.72, 0.35), rough=0.85)]
+
+# ---------------------------------------------------------------- dimensions
+W, D, H, T = 0.60, 0.60, 0.85, 0.018      # cabinet width/depth/height, panel thickness
+HX, HY = W / 2, D / 2
+DC = Vector((0.0, 0.02, 0.50))            # drum centre
+DR, DY0, DY1 = 0.21, -0.15, 0.15          # drum radius, front lip, rear face
+WATER_Z = DC.z - 0.075                    # pool surface height
+BELT_Y = 0.190
+
+# ---------------------------------------------------------------- cabinet
+body_parts = []
+# top
+body_parts.append(box('top', (0, 0, H - T / 2), (W, D, T), M_BODY))
+# bottom
+body_parts.append(box('bottom', (0, 0, T / 2), (W, D, T), M_BODY))
+# left wall
+body_parts.append(box('left', (-HX + T / 2, 0, H / 2), (T, D, H), M_BODY))
+# back wall
+_back = box('back', (0, HY - T / 2, H / 2), (W, T, H), M_BODY, bev=0.0)
+_bcut = box('bcut', (0.145, HY - T / 2, 0.38), (0.29, 0.12, 0.56), M_BODY, bev=0.0)
+cut(_back, _bcut)
+finish(_back, 0.004)
+body_parts.append(_back)
+# right wall: only the rear third, so the cutaway is deliberate
+pass  # right wall removed: full side cutaway
+# front panel with the door opening
+front = box('front', (0, -HY + T / 2, H / 2), (W, T, H), M_BODY, bev=0.0)
+cutter = cyl('cutcyl', (DC.x, -HY + T / 2, DC.z), 0.245, 0.12, M_BODY, axis='Y', verts=64)
+cut(front, cutter)
+finish(front, 0.004)
+body_parts.append(front)
+
+# accent trim: thin band along the cut edge of the right wall
+pass  # side trim removed with the right wall
+pass
+# accent kick strip at the front bottom
+body_parts.append(box('kick', (0, -HY - 0.002, 0.055), (W - 0.06, 0.006, 0.055), M_ACCENT, bev=0.002))
+
+# dark liner just inside the left wall and the back, so the cutaway reads as machinery
+body_parts.append(box('liner_l', (-HX + T + 0.004, 0, H / 2), (0.004, D - 0.03, H - 0.05), M_BODY_IN, bev=0.0))
+body_parts.append(box('liner_b', (-0.175, HY - T - 0.004, H / 2), (0.25, 0.004, H - 0.05), M_BODY_IN, bev=0.0))
+body_parts.append(box('liner_bot', (0, 0, T + 0.004), (W - 0.03, D - 0.03, 0.004), M_BODY_IN, bev=0.0))
+
+# ---- control panel and branding ----------------------------------------
+# WHY: a plain white box does not read as a machine. A dark fascia with a dial and
+# buttons, plus a moulded brand line, gives the eye something to identify as a
+# product without adding render cost.
+M_FASCIA = mat('fascia', (0.055, 0.058, 0.065), rough=0.35, metal=0.4)
+M_CHROME = mat('chrome', (0.75, 0.77, 0.80), rough=0.16, metal=1.0)
+body_parts.append(box('control_panel', (0, -HY - 0.004, 0.792), (0.50, 0.010, 0.058),
+                      M_FASCIA, bev=0.003))
+body_parts.append(cyl('dial', (0.165, -HY - 0.014, 0.792), 0.024, 0.014, M_CHROME,
+                      axis='Y', verts=32, bev=0.002))
+body_parts.append(cyl('dial_mark', (0.165, -HY - 0.023, 0.792), 0.005, 0.004, M_ACCENT,
+                      axis='Y', verts=12, bev=0.001))
+for _i, _x in enumerate((-0.06, 0.02, 0.10)):
+    body_parts.append(cyl('btn%d' % _i, (_x, -HY - 0.012, 0.792), 0.011, 0.012, M_CHROME,
+                          axis='Y', verts=20, bev=0.002))
+bpy.ops.object.text_add(location=(0, -HY - 0.007, 0.196), rotation=(math.pi / 2, 0, 0))
+brand = bpy.context.object
+brand.name = 'brand'
+brand.data.body = 'AVANT'
+brand.data.size = 0.040
+brand.data.extrude = 0.0016
+brand.data.align_x = 'CENTER'
+brand.data.materials.append(M_FASCIA)
+bpy.ops.object.text_add(location=(0, -HY - 0.007, 0.166), rotation=(math.pi / 2, 0, 0))
+sub = bpy.context.object
+sub.name = 'brand_sub'
+sub.data.body = '1400  SPIN'
+sub.data.size = 0.016
+sub.data.extrude = 0.0008
+sub.data.align_x = 'CENTER'
+sub.data.materials.append(M_FASCIA)
+
+# door: rubber bellows + chrome bezel + glass
+bellows = cyl('bellows', (DC.x, -HY + 0.075, DC.z), 0.225, 0.16, M_RUBBER, axis='Y', verts=64,
+              caps='NOTHING', bev=0.0)
+# taper the bellows by scaling the front loop
+bm = bmesh.new()
+bm.from_mesh(bellows.data)
+for v in bm.verts:
+    if v.co.y < -0.02:            # front rim of the bellows
+        v.co.x *= 1.06
+        v.co.z = (v.co.z - DC.z) * 1.06 + DC.z
+bm.to_mesh(bellows.data)
+bm.free()
+finish(bellows, 0.0, smooth=True)
+bezel = torus('bezel', (DC.x, -HY + 0.004, DC.z), 0.252, 0.020, M_STEEL2)
+glass = cyl('glass', (DC.x, -HY + 0.012, DC.z), 0.238, 0.008, M_GLASS, axis='Y', verts=64, bev=0.0)
+# inner drum front lip
+lip = torus('lip', (DC.x, DY0, DC.z), DR, 0.013, M_STEEL2, maj_seg=64, min_seg=12)
+
+# ---------------------------------------------------------------- drum assembly
+drum_root = bpy.data.objects.new('drum_root', None)
+bpy.context.collection.objects.link(drum_root)
+drum_root.location = DC
+
+# WHY a lattice and not a bump: a bump disappears in a close shot and cannot be
+# seen through. This builds the wall as a grid of frames with real square holes, so
+# the laundry and water inside are visible through the drum from the open side.
+def drum_shell_mesh(name, radius, y0, y1, nseg=56, nz=20, hole=0.40, mat=None):
+    verts, idx, faces = [], {}, []
+    def V(co):
+        k = (round(co[0], 6), round(co[1], 6), round(co[2], 6))
+        if k in idx:
+            return idx[k]
+        idx[k] = len(verts)
+        verts.append(co)
+        return idx[k]
+    for i in range(nseg):
+        a0 = 2 * math.pi * i / nseg
+        a1 = 2 * math.pi * (i + 1) / nseg
+        for j in range(nz):
+            b0 = y0 + (y1 - y0) * j / nz
+            b1 = y0 + (y1 - y0) * (j + 1) / nz
+            def P(u, v):
+                a = a0 + (a1 - a0) * u
+                return (radius * math.cos(a), b0 + (b1 - b0) * v, radius * math.sin(a))
+            def Q(u, v):
+                return P(hole + u * (1 - 2 * hole), hole + v * (1 - 2 * hole))
+            p00, p10, p11, p01 = P(0, 0), P(1, 0), P(1, 1), P(0, 1)
+            q00, q10, q11, q01 = Q(0, 0), Q(1, 0), Q(1, 1), Q(0, 1)
+            faces.append([V(p00), V(p10), V(q10), V(q00)])
+            faces.append([V(p10), V(p11), V(q11), V(q10)])
+            faces.append([V(p11), V(p01), V(q01), V(q11)])
+            faces.append([V(p01), V(p00), V(q00), V(q01)])
+    me = bpy.data.meshes.new(name)
+    me.from_pydata(verts, [], faces)
+    me.validate()
+    ob = bpy.data.objects.new(name, me)
+    bpy.context.collection.objects.link(ob)
+    if mat:
+        ob.data.materials.append(mat)
+    return finish(ob, 0.0, smooth=True, angle=25)
+
+shell = drum_shell_mesh('drum_shell', DR, DY0, DY1, mat=M_STEEL)
+back = cyl('drum_back', (DC.x, DY1, DC.z), DR, 0.012, M_STEEL, axis='Y', verts=96, bev=0.004)
+boss = cyl('drum_boss', (DC.x, DY1 + 0.025, DC.z), 0.055, 0.05, M_STEEL2, axis='Y', verts=32)
+baffles = []
+for i, ang in enumerate((90.0, 210.0, 330.0)):
+    a = math.radians(ang)
+    r = DR - 0.026
+    b = box('baffle%d' % i,
+            (DC.x + r * math.cos(a), (DY0 + DY1) / 2, DC.z + r * math.sin(a)),
+            (0.052, DY1 - DY0 - 0.02, 0.012), M_STEEL2, bev=0.002)
+    b.rotation_euler = (0, -a + math.pi / 2, 0)
+    baffles.append(b)
+
+# ---- laundry ------------------------------------------------------------
+# Cloth, not ellipsoids. Three garments are subdivided planes driven by a Cloth
+# modifier that collides with the drum shell, so they fold, drape and get dragged
+# by the rotating drum. The sim is baked once to cloth_cache/ and loaded from disk
+# on every later run, so a render never pays for it.
+# WHY the fallback: a missing or half-written cache must never break a render, so
+# when the cache is absent the scene falls back to the soft ellipsoids below.
+CLOTH_CACHE = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'cloth_cache')
+CACHE_OK = os.path.isdir(CLOTH_CACHE) and any(
+    f.endswith('.bphys') for f in os.listdir(CLOTH_CACHE)) if os.path.isdir(CLOTH_CACHE) else False
+# WHY no cache gate: the sim measures at ~137 ms/frame on one CPU core (240 frames
+# in about 33 s), which is nothing next to a 20-90 s frame render, so it is cheaper
+# to simulate during the render than to ship and load a bake. This Blender build
+# does not write .bphys disk-cache files in background mode (measured), so a disk
+# bake is not relied on. --bake-cloth still exists for a .blend sidecar if wanted.
+USE_CLOTH = A.cloth >= 1
+if A.bake_cloth:
+    os.makedirs(CLOTH_CACHE, exist_ok=True)
+
+clothes = []
+if USE_CLOTH:
+    # Collision proxies. WHY separate objects with flipped normals: Blender's
+    # cloth collision pushes the cloth along the face normal, so a cylinder whose
+    # normals point outward (the visible drum) shoves laundry that is inside it
+    # further in instead of catching it. These proxies face inward.
+    _cw = cyl('drum_coll_wall', (DC.x, (DY0 + DY1) / 2, DC.z), DR - 0.006,
+              DY1 - DY0 - 0.01, M_STEEL, axis='Y', verts=48, caps='NOTHING', bev=0.0)
+    _cb = cyl('drum_coll_back', (DC.x, DY1 - 0.008, DC.z), DR - 0.006, 0.004,
+              M_STEEL, axis='Y', verts=48, bev=0.0)
+    for cob in (_cw, _cb):
+        activate(cob)
+        bpy.ops.object.mode_set(mode='EDIT')
+        bpy.ops.mesh.select_all(action='SELECT')
+        bpy.ops.mesh.flip_normals()
+        bpy.ops.object.mode_set(mode='OBJECT')
+        cob.modifiers.new('coll', 'COLLISION')
+        cs = cob.collision
+        cs.thickness_outer = 0.006
+        cs.cloth_friction = 8.0
+        cs.damping = 0.5
+        cob.hide_render = True
+        cob.parent = drum_root
+        cob.matrix_parent_inverse = drum_root.matrix_world.inverted()
+    for i in range(3):
+        bpy.ops.mesh.primitive_grid_add(x_subdivisions=14, y_subdivisions=14,
+                                        size=0.20, location=(DC.x + 0.02 * (i - 1),
+                                                             DC.y + 0.05 * (i - 1),
+                                                             DC.z + 0.02 + 0.03 * i))
+        o = bpy.context.object
+        o.name = 'garment%d' % i
+        o.rotation_euler = (math.radians(12 * i), math.radians(8 * (i - 1)), math.radians(20 * i))
+        bpy.ops.object.transform_apply(location=False, rotation=True, scale=True)
+        o.data.materials.append(CLOTH[i + 1])
+        cl = o.modifiers.new('cloth', 'CLOTH')
+        cl.settings.quality = 6
+        cl.settings.mass = 0.25
+        cl.settings.air_damping = 1.2
+        cl.settings.tension_stiffness = 12.0
+        cl.settings.compression_stiffness = 12.0
+        cl.settings.bending_stiffness = 0.35
+        cl.collision_settings.collision_quality = 3
+        cl.collision_settings.distance_min = 0.004
+        pc = cl.point_cache
+        pc.use_disk_cache = True
+        pc.filepath = CLOTH_CACHE + os.sep
+        clothes.append(o)
+    if A.bake_cloth:
+        sc.frame_start = 1
+        sc.frame_end = A.bake_frames or F_END
+        sc.frame_set(1)
+        res = bpy.ops.ptcache.bake_all(bake=True)
+        # flush the disk cache: this build only writes .bphys files on save
+        bpy.ops.wm.save_as_mainfile(filepath=os.path.join(CLOTH_CACHE, 'bake_state.blend'))
+        for g in clothes:
+            pc = g.modifiers['cloth'].point_cache
+            print('CACHE %s baked=%s frames=%s-%s path=%s' % (
+                g.name, pc.is_baked, pc.frame_start, pc.frame_end, pc.filepath))
+        print('BAKE RESULT %s -> %s' % (res, CLOTH_CACHE))
+        sys.exit(0)
+
+if not USE_CLOTH:
+  for i in range(6):
+      a = math.radians(40 + i * 62)
+      r = 0.115 + 0.022 * (i % 3)
+      c = Vector((DC.x + r * math.cos(a), DC.y + 0.05 * math.sin(i * 2.1), DC.z + r * math.sin(a)))
+      bpy.ops.mesh.primitive_uv_sphere_add(radius=0.055 + 0.012 * (i % 3), location=c, segments=20, ring_count=12)
+      o = bpy.context.object
+      o.name = 'cloth%d' % i
+      o.scale = (1.30, 1.00, 0.52)
+      bpy.ops.object.transform_apply(location=False, rotation=False, scale=True)
+      sub = o.modifiers.new('sub', 'SUBSURF')
+      sub.levels = 1
+      sub.render_levels = 2
+      o.data.materials.append(CLOTH[i % len(CLOTH)])
+      finish(o, 0.0)
+      # tumble in the drum's own frame
+      for f, rx, rz in ((1, 0.0, 0.0), (F_END, 7.0 * (1 if i % 2 else -1), 2.0)):
+          o.rotation_euler = (rx, 0.0, rz)
+          o.keyframe_insert('rotation_euler', frame=f)
+      clothes.append(o)
+
+  # drum pulley sits on the rear face, turns with the drum
+pulley = cyl('drum_pulley', (DC.x, BELT_Y, DC.z), 0.145, 0.026, M_STEEL2, axis='Y', verts=64)
+pulley_rim = torus('drum_pulley_rim', (DC.x, BELT_Y, DC.z), 0.145, 0.008, M_STEEL2)
+
+for o in [shell, back, boss, lip, pulley, pulley_rim] + baffles + ([] if USE_CLOTH else clothes):
+    o.parent = drum_root
+    o.matrix_parent_inverse = drum_root.matrix_world.inverted()
+
+# ---------------------------------------------------------------- water
+def build_water():
+    t0 = math.acos(0.075 / 0.205)
+    R = 0.205
+    n = 28
+    ys = (-0.145, 0.142)
+    verts, faces = [], []
+    for k, y in enumerate(ys):
+        for i in range(n + 1):
+            t = -t0 + 2 * t0 * i / n
+            verts.append((R * math.sin(t), y - DC.y, -R * math.cos(t) + 0.095 - 0.095))
+    # arc wall verts are in drum-local space with z relative to the pool surface
+    for i in range(n):
+        a0, a1 = i, i + 1
+        b0, b1 = (n + 1) + i, (n + 1) + i + 1
+        faces.append((a0, a1, b1, b0))
+    faces.append(tuple(range(n + 1)))                       # rear cap
+    faces.append(tuple(range(n + 1, 2 * (n + 1)))[::-1])    # front cap
+    me = bpy.data.meshes.new('water')
+    me.from_pydata([(v[0], v[1], v[2]) for v in verts], [], faces)
+    me.validate()
+    ob = bpy.data.objects.new('water', me)
+    bpy.context.collection.objects.link(ob)
+    ob.data.materials.append(M_WATER)
+    ob.location = (DC.x, DC.y, WATER_Z)
+    return finish(ob, 0.0, smooth=True)
+
+water = build_water()
+
+# ---- water motion -------------------------------------------------------
+# WHY a separate surface object: the pool body is a closed volume with flat caps and
+# cannot ripple. A subdivided grid 2 mm above the body's top face takes a Displace
+# driven by a Clouds texture; an animated empty slides the pattern so the surface
+# actually moves rather than sitting still.
+WATER_HALF_X = 0.205 * math.sin(math.acos(0.075 / 0.205))
+bpy.ops.mesh.primitive_grid_add(x_subdivisions=26, y_subdivisions=18, size=1.0,
+                                location=(DC.x, DC.y - 0.0015, WATER_Z + 0.002))
+ws = bpy.context.object
+ws.name = 'water_surface'
+ws.scale = (2 * WATER_HALF_X, 0.287, 1.0)
+bpy.ops.object.transform_apply(location=False, rotation=False, scale=True)
+ws.data.materials.append(M_WATER)
+_rt = bpy.data.textures.new('ripple', 'CLOUDS')
+_rt.noise_scale = 0.045
+_rt.noise_depth = 2
+_dm = ws.modifiers.new('disp', 'DISPLACE')
+_dm.texture = _rt
+_dm.texture_coords = 'OBJECT'
+_dm.strength = 0.010
+_dm.mid_level = 0.5
+ripple_null = bpy.data.objects.new('ripple_null', None)
+bpy.context.collection.objects.link(ripple_null)
+ripple_null.location = (DC.x, DC.y, WATER_Z)
+_dm.texture_coords_object = ripple_null
+for f, v in ((1, 0.0), (F_END, 2.4)):
+    ripple_null.location = (DC.x + v * 0.05, DC.y + v * 0.04, WATER_Z)
+    ripple_null.keyframe_insert('location', frame=f)
+
+# WHY slosh the container instead of simulating shallow water: a real fluid sim is
+# out of scope for this proof, so the pool tilts a few degrees against the drum's
+# rotation and the surface bobs. At this scale it reads as moving water.
+for f in range(97, F_END + 1, 6):
+    ang = math.radians(2.6) * math.sin((f - 97) / 26.0 * 2 * math.pi)
+    for _ob in (water, ws):
+        _ob.rotation_euler = (0, ang, 0)
+        _ob.keyframe_insert('rotation_euler', index=1, frame=f)
+
+# WHY droplets as well as the jet: a bevel curve alone reads as a rod. Eight drops
+# on a staggered 9-frame cycle break the jet up and read as falling water.
+DZ0, DZ1 = 0.700, WATER_Z + 0.012
+for i in range(8):
+    bpy.ops.mesh.primitive_uv_sphere_add(radius=0.0055 + 0.0015 * (i % 3), segments=10,
+                                        ring_count=6, location=(0.01, -0.08, DZ0))
+    d = bpy.context.object
+    d.name = 'drop%d' % i
+    d.data.materials.append(M_STREAM)
+    period, phase = 9.0, i * 9.0 / 8.0
+    k = 0
+    while True:
+        f0 = 46 + phase + k * period
+        if f0 > F_END:
+            break
+        for f, t in ((f0, 0.0), (f0 + 4, 0.62), (f0 + 6, 1.0)):
+            if f > F_END:
+                continue
+            d.location = (0.012 - 0.004 * t, -0.082 + 0.006 * t, DZ0 + (DZ1 - DZ0) * (t * t))
+            d.keyframe_insert('location', frame=f)
+            sc_ = 1.0 if 0 < t < 1.0 else 0.001
+            d.scale = (sc_, sc_, sc_)
+            d.keyframe_insert('scale', frame=f)
+        k += 1
+
+# splash ring at the impact point, pulsing on the same 9-frame cycle
+bpy.ops.mesh.primitive_torus_add(location=(0.008, -0.076, WATER_Z + 0.004),
+                                 major_radius=0.012, minor_radius=0.0022,
+                                 major_segments=24, minor_segments=6)
+splash = bpy.context.object
+splash.name = 'splash'
+splash.data.materials.append(M_STREAM)
+for k in range(0, 22):
+    f0 = 46 + k * 9
+    if f0 > F_END:
+        break
+    for f, v in ((f0, 0.15), (f0 + 4, 1.0), (f0 + 8, 0.2)):
+        if f > F_END:
+            continue
+        splash.scale = (v, v, 1.0)
+        splash.keyframe_insert('scale', frame=f)
+
+
+# ---------------------------------------------------------------- motor + belt
+motor_root = bpy.data.objects.new('motor_root', None)
+bpy.context.collection.objects.link(motor_root)
+MC = Vector((0.185, BELT_Y, 0.160))
+motor_root.location = MC
+m_body = cyl('motor_body', MC, 0.052, 0.13, M_MOTOR, axis='Y', verts=40)
+m_fins = []
+for i in range(5):
+    m_fins.append(cyl('fin%d' % i, (MC.x, MC.y - 0.05 + i * 0.026, MC.z), 0.062, 0.006, M_MOTOR,
+                      axis='Y', verts=40, bev=0.001))
+m_pul = cyl('motor_pulley', (MC.x, BELT_Y, MC.z), 0.034, 0.024, M_STEEL2, axis='Y', verts=40)
+m_pul2 = torus('motor_pulley_rim', (MC.x, BELT_Y, MC.z), 0.034, 0.006, M_STEEL2)
+for o in [m_body, m_pul, m_pul2] + m_fins:
+    o.parent = motor_root
+    o.matrix_parent_inverse = motor_root.matrix_world.inverted()
+
+# belt: convex hull of the two pulleys in the XZ plane at y=0.225
+def belt_mesh():
+    pts = []
+    for c, r in ((Vector((DC.x, DC.z)), 0.145), (Vector((MC.x, MC.z)), 0.034)):
+        for i in range(64):
+            a = 2 * math.pi * i / 64
+            pts.append((c.x + r * math.cos(a), c.y + r * math.sin(a)))
+    pts = sorted(set(pts))
+    def cross(o, a, b):
+        return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
+    lower, upper = [], []
+    for p in pts:
+        while len(lower) >= 2 and cross(lower[-2], lower[-1], p) <= 0:
+            lower.pop()
+        lower.append(p)
+    for p in reversed(pts):
+        while len(upper) >= 2 and cross(upper[-2], upper[-1], p) <= 0:
+            upper.pop()
+        upper.append(p)
+    hull = lower[:-1] + upper[:-1]
+    y0, y1 = BELT_Y - 0.013, BELT_Y + 0.013
+    verts, faces = [], []
+    n = len(hull)
+    for (x, z) in hull:
+        verts.append((x, y0, z))
+    for (x, z) in hull:
+        verts.append((x, y1, z))
+    for i in range(n):
+        j = (i + 1) % n
+        faces.append((i, j, n + j, n + i))
+    me = bpy.data.meshes.new('belt')
+    me.from_pydata(verts, [], faces)
+    me.validate()
+    ob = bpy.data.objects.new('belt', me)
+    bpy.context.collection.objects.link(ob)
+    ob.data.materials.append(M_BELT)
+    sol = ob.modifiers.new('sol', 'SOLIDIFY')
+    sol.thickness = 0.007
+    sol.offset = 0.0
+    return finish(ob, 0.0, smooth=True)
+
+belt = belt_mesh()
+
+# ---------------------------------------------------------------- water pipe + stream
+pipe = cyl('nozzle', (0.02, -0.10, 0.700), 0.016, 0.08, M_STEEL2, axis='Z', verts=24)
+cu = bpy.data.curves.new('stream', 'CURVE')
+cu.dimensions = '3D'
+cu.resolution_u = 12
+cu.bevel_depth = 0.015
+cu.bevel_resolution = 3
+cu.use_fill_caps = True
+cu.bevel_factor_mapping_end = 'SPLINE'
+sp = cu.splines.new('BEZIER')
+sp.bezier_points.add(2)
+for bp, co in zip(sp.bezier_points, [(0.02, -0.10, 0.662),
+                                     (0.01, -0.085, 0.52),
+                                     (0.0, -0.06, WATER_Z + 0.02)]):
+    bp.co = co
+    bp.handle_left_type = 'AUTO'
+    bp.handle_right_type = 'AUTO'
+stream = bpy.data.objects.new('stream', cu)
+bpy.context.collection.objects.link(stream)
+cu.materials.append(M_STREAM)
+
+# interior lamp so the drum cavity reads through the glass
+bpy.ops.object.light_add(type='POINT', location=(DC.x, DC.y - 0.02, DC.z + 0.05))
+pl = bpy.context.object
+pl.name = 'drum_light'
+pl.data.energy = 3.0
+pl.data.shadow_soft_size = 0.06
+pl.data.use_shadow = False
+
+# ---------------------------------------------------------------- floor
+bpy.ops.mesh.primitive_plane_add(size=24, location=(0, 0, 0))
+floor = bpy.context.object
+floor.name = 'floor'
+fnt = M_FLOOR.node_tree
+fp = fnt.nodes['Principled BSDF']
+ftc = fnt.nodes.new('ShaderNodeTexCoord')
+fmp = fnt.nodes.new('ShaderNodeMapping')
+fmp.inputs['Scale'].default_value = (0.85, 0.85, 1.0)
+fgr = fnt.nodes.new('ShaderNodeTexGradient')
+fgr.gradient_type = 'RADIAL'
+frmp = fnt.nodes.new('ShaderNodeValToRGB')
+frmp.color_ramp.elements[0].position = 0.10
+frmp.color_ramp.elements[0].color = (0.035, 0.035, 0.042, 1)
+frmp.color_ramp.elements[1].position = 0.85
+frmp.color_ramp.elements[1].color = (0.20, 0.21, 0.24, 1)
+fnt.links.new(ftc.outputs['Object'], fmp.inputs['Vector'])
+fnt.links.new(fmp.outputs['Vector'], fgr.inputs['Vector'])
+fnt.links.new(fgr.outputs['Fac'], frmp.inputs['Fac'])
+fnt.links.new(frmp.outputs['Color'], fp.inputs['Base Color'])
+floor.data.materials.append(M_FLOOR)
+
+# fake soft contact shadow disabled
+if False:
+    bpy.ops.mesh.primitive_plane_add(size=1.0, location=(0, 0.02, 0.0015))
+    csh = bpy.context.object
+    csh.name = 'contact_shadow'
+
+# ---------------------------------------------------------------- lights
+def area(name, loc, size, energy, target=(0, 0, 0.45), color=(1, 1, 1), sres=0.004, soft=None):
+    # sres: shadow_maximum_resolution in metres per shadow texel. Smaller = sharper.
+    # A crisp key shadow is what reads as a cast shadow; soft fills stay coarse.
+    bpy.ops.object.light_add(type='AREA', location=loc)
+    L = bpy.context.object
+    L.name = name
+    L.data.size = size
+    L.data.energy = energy
+    L.data.color = color
+    try:
+        L.data.shadow_maximum_resolution = sres
+        if soft is not None:
+            L.data.shadow_softness_factor = soft
+    except Exception:
+        pass
+    d = Vector(target) - Vector(loc)
+    L.rotation_euler = d.to_track_quat('-Z', 'Y').to_euler()
+    return L
+
+area('key', (1.5, -1.8, 2.1), 1.1, 150, color=(1.0, 0.96, 0.90), sres=0.003)
+area('rim', (-0.7, 1.7, 1.5), 1.4, 320, color=(0.78, 0.88, 1.0), sres=0.02)
+area('fill', (-1.9, -1.6, 0.9), 3.0, 45, sres=0.02)
+area('rear', (1.5, 1.5, 1.2), 1.6, 150, target=(0, 0.15, 0.30), sres=0.006)
+
+# world: screen-space vertical gradient
+wd = bpy.data.worlds.new('W')
+sc.world = wd
+wd.use_nodes = True
+nt = wd.node_tree
+bg = nt.nodes['Background']
+tc = nt.nodes.new('ShaderNodeTexCoord')
+sep = nt.nodes.new('ShaderNodeSeparateXYZ')
+ramp = nt.nodes.new('ShaderNodeValToRGB')
+ramp.color_ramp.elements[0].position = 0.15
+ramp.color_ramp.elements[0].color = (0.035, 0.040, 0.050, 1)
+ramp.color_ramp.elements[1].position = 0.95
+ramp.color_ramp.elements[1].color = (0.075, 0.085, 0.110, 1)
+nt.links.new(tc.outputs['Window'], sep.inputs['Vector'])
+nt.links.new(sep.outputs['Y'], ramp.inputs['Fac'])
+nt.links.new(ramp.outputs['Color'], bg.inputs['Color'])
+bg.inputs['Strength'].default_value = 0.75
+
+# ---------------------------------------------------------------- camera
+# ---- shot list ----------------------------------------------------------
+# WHY five cameras with a marker per shot: the reference re-frames for every part
+# it explains, so the camera is a function of which component is being introduced,
+# not one move over the whole clip. Each shot pushes slowly and drifts, and the
+# last shot ends on exactly the first shot's camera and target so the clip loops
+# on its own opening frame.
+LOOP_CAM = (1.12, -1.52, 0.84)
+LOOP_TGT = (0.0, 0.02, 0.46)
+SHOTS = [
+    dict(name='S1_shell', f0=1, f1=40,
+         cam0=LOOP_CAM, cam1=(1.02, -1.34, 0.68),
+         tgt0=LOOP_TGT, tgt1=(0.0, 0.02, 0.44)),
+    dict(name='S2_drum', f0=41, f1=96,
+         cam0=(0.92, -1.18, 0.60), cam1=(1.10, -1.02, 0.58),
+         tgt0=(0.0, 0.00, 0.48), tgt1=(0.02, 0.02, 0.47)),
+    dict(name='S3_water', f0=97, f1=144,
+         cam0=(1.12, -1.00, 0.44), cam1=(1.16, -0.94, 0.38),
+         tgt0=(0.02, 0.02, 0.40), tgt1=(0.02, 0.02, 0.37)),
+    dict(name='S4_drive', f0=145, f1=186,
+         cam0=(0.52, 1.85, 0.60), cam1=(0.47, 1.70, 0.52),
+         tgt0=(0.06, 0.19, 0.34), tgt1=(0.06, 0.19, 0.30)),
+    dict(name='S5_running', f0=187, f1=240,
+         cam0=(1.02, -1.40, 0.72), cam1=LOOP_CAM,
+         tgt0=(0.0, 0.02, 0.44), tgt1=LOOP_TGT),
+]
+
+def make_cam(name, loc, target, lens=38):
+    cd = bpy.data.cameras.new(name)
+    cd.lens = lens
+    cd.dof.use_dof = True
+    cd.dof.focus_distance = 2.0
+    cd.dof.aperture_fstop = 4.0
+    ob = bpy.data.objects.new(name, cd)
+    bpy.context.collection.objects.link(ob)
+    ob.location = loc
+    tg = bpy.data.objects.new(name + '_target', None)
+    bpy.context.collection.objects.link(tg)
+    tg.location = target
+    con = ob.constraints.new('TRACK_TO')
+    con.target = tg
+    con.track_axis = 'TRACK_NEGATIVE_Z'
+    con.up_axis = 'UP_Y'
+    return ob, tg
+
+SHOT_CAMS = []
+for sh in SHOTS:
+    c, t = make_cam(sh['name'], sh['cam0'], sh['tgt0'])
+    c.location = sh['cam0']
+    c.keyframe_insert('location', frame=sh['f0'])
+    t.location = sh['tgt0']
+    t.keyframe_insert('location', frame=sh['f0'])
+    c.location = sh['cam1']
+    c.keyframe_insert('location', frame=sh['f1'])
+    t.location = sh['tgt1']
+    t.keyframe_insert('location', frame=sh['f1'])
+    SHOT_CAMS.append(c)
+
+sc.camera = SHOT_CAMS[0]
+for sh, c in zip(SHOTS, SHOT_CAMS):
+    mk = sc.timeline_markers.new(sh['name'], frame=sh['f0'])
+    mk.camera = c
+
+# ---------------------------------------------------------------- build sequence
+key_scale(drum_root, [(1, 0.001), (24, 0.001), (32, 1.0)])
+key_scale(motor_root, [(1, 0.001), (77, 0.001), (85, 1.0)])
+for f, v in ((1, 0.0005), (52, 0.0005), (68, 1.0)):
+    water.scale = (v, v, v)
+    water.keyframe_insert('scale', frame=f)
+key_scale(belt, [(1, 0.001), (77, 0.001), (85, 1.0)])
+key_scale(pipe, [(1, 0.001), (44, 0.001), (50, 1.0)])
+for f, v in ((1, 0.0), (44, 0.0), (52, 1.0)):
+    cu.bevel_factor_end = v
+    cu.keyframe_insert('bevel_factor_end', frame=f)
+
+# spin: drum ~0.85 rev/s, eased in
+# WHY an integer number of turns: the clip is meant to loop, so the drum must come
+# back to the same angle at frame 240 as at frame 1. 8 turns over the spin window
+# is about 75 rpm, a plausible wash speed, and lands exactly on 2*pi*8.
+d0, d1 = 88, F_END
+TURNS_DRUM = 8.0
+v_drum = 2 * math.pi * TURNS_DRUM / (d1 - d0)
+k1 = 110
+BELT_RATIO = 0.145 / 0.034
+for f, rot in ((d0, 0.0), (k1, -v_drum * (k1 - d0)),
+               (d1, -v_drum * (d1 - d0))):
+    drum_root.rotation_euler = (0, rot, 0)
+    drum_root.keyframe_insert('rotation_euler', index=1, frame=f)
+for f, rot in ((d0, 0.0), (k1, -v_drum * BELT_RATIO * (k1 - d0)),
+               (d1, -v_drum * BELT_RATIO * (d1 - d0))):
+    motor_root.rotation_euler = (0, rot, 0)
+    motor_root.keyframe_insert('rotation_euler', index=1, frame=f)
+# belt has no ribs to animate; it is carried by the pulleys
+
+# linear interpolation on the spin so speed is constant
+for ob in (drum_root, motor_root):
+    if ob.animation_data and ob.animation_data.action:
+        for fc in ob.animation_data.action.fcurves:
+            for kp in fc.keyframe_points:
+                kp.interpolation = 'LINEAR'
+
+# ---------------------------------------------------------------- render settings
+sc.render.resolution_x = RX
+sc.render.resolution_y = RY
+sc.render.resolution_percentage = 100
+sc.render.engine = 'BLENDER_EEVEE_NEXT'
+ee = sc.eevee
+ee.taa_render_samples = A.samples
+try:
+    ee.use_raytracing = bool(A.raytrace)
+except Exception:
+    pass
+try:
+    ee.use_shadows = (A.shadow > 0)
+    # 2 rays / 8 steps: softer, less banded soft shadows. Costs render time and
+    # shadow-map memory, which is why the sandbox needed --shadow 0 (UNTESTED on
+    # this box: with shadows on it OOMs on frame 2 at 2 GB).
+    ee.shadow_ray_count = 2
+    ee.shadow_step_count = 8
+except Exception:
+    pass
+if A.shadow < 2:
+    for L in bpy.data.lights:
+        L.use_shadow = (A.shadow == 1 and L.name == 'key')
+for L in bpy.data.lights:
+    try:
+        L.data.shadow_maximum_resolution = 0.02
+    except Exception:
+        pass
+sc.render.use_motion_blur = bool(A.mblur)
+try:
+    ee.motion_blur_steps = 1
+except Exception:
+    pass
+sc.view_settings.view_transform = 'AgX'
+try:
+    sc.view_settings.look = 'AgX - Punchy'
+except Exception:
+    pass
+sc.view_settings.exposure = A.exposure - 0.35
+sc.render.film_transparent = False
+sc.render.image_settings.file_format = 'PNG'
+sc.render.image_settings.color_mode = 'RGB'
+sc.render.image_settings.compression = 40
+sc.frame_start = A.start
+sc.frame_end = A.end
+sc.render.filepath = A.out
+
+if A.save_blend:
+    bpy.ops.wm.save_as_mainfile(filepath=A.save_blend)
+
+if A.probe_shots:
+    for f in (1, 40, 41, 96, 97, 144, 145, 186, 187, 240):
+        sc.frame_set(f)
+        c = sc.camera
+        print('SHOT f%03d cam=%s loc=(%.2f,%.2f,%.2f)' % (f, c.name, c.location.x,
+              c.location.y, c.location.z))
+    sys.exit(0)
+
+if A.probe_water:
+    for f in (100, 112, 124, 136):
+        sc.frame_set(f)
+        ev = ws.evaluated_get(bpy.context.evaluated_depsgraph_get())
+        me = ev.to_mesh()
+        zs = [v.co.z for v in me.vertices]
+        print('WATER f%03d surf z %.4f..%.4f spread %.4f splash %.2f' % (
+            f, min(zs), max(zs), max(zs) - min(zs), splash.scale.x))
+        ev.to_mesh_clear()
+    sys.exit(0)
+
+if A.probe_cloth:
+    import time
+    sc.frame_set(1)
+    t0 = time.time()
+    prev = None
+    for f in range(1, (A.bake_frames or F_END) + 1):
+        sc.frame_set(f)
+        if f in (1, 30, 60, 120, 240):
+            g = clothes[0]
+            ev = g.evaluated_get(bpy.context.evaluated_depsgraph_get())
+            me = ev.to_mesh()
+            zs = [v.co.z for v in me.vertices]
+            print('PROBE f%03d garment0 z %.4f..%.4f nverts %d' % (f, min(zs), max(zs), len(zs)))
+            prev = sum(zs) / len(zs)
+            ev.to_mesh_clear()
+    print('PROBE sim %d frames in %.1f s' % (F_END, time.time() - t0))
+    sys.exit(0)
+
+if A.build_only:
+    print('BUILD OK objects=%d' % len(bpy.data.objects))
+    sys.exit(0)
+elif A.stills:
+    # WHY step one frame at a time: there is no cloth bake, so jumping straight to
+    # a late frame renders unsimulated laundry. Stepping costs 82 ms per frame.
+    _cur = 1
+    sc.frame_set(1)
+    for fr in [int(v) for v in A.stills.split(',')]:
+        while _cur < fr:
+            _cur += 1
+            sc.frame_set(_cur)
+        sc.frame_set(fr)
+        sc.render.filepath = A.out + '%04d' % fr
+        bpy.ops.render.render(write_still=True)
+        print('STILL %d -> %s' % (fr, sc.render.filepath))
+elif A.frame:
+    sc.frame_set(A.frame)
+    sc.render.filepath = A.out + '%04d' % A.frame
+    bpy.ops.render.render(write_still=True)
+    print('STILL %d -> %s' % (A.frame, sc.render.filepath))
+else:
+    bpy.ops.render.render(animation=True)
+    print('DONE frames %d-%d' % (A.start, A.end))

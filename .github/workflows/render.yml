@@ -1,0 +1,95 @@
+name: render-washer-proof
+
+# Renders the washing-machine cutaway proof clip with Blender + Python only.
+# No GPU needed: Blender's EEVEE renders headless on the runner's CPU through
+# Mesa's software GL (llvmpipe) under Xvfb.
+#
+# Put this file at .github/workflows/render.yml and washer_scene.py at the repo
+# root of a PUBLIC repository (public repos get unlimited standard-runner minutes).
+# Trigger it from the Actions tab (workflow_dispatch only; no push trigger, so nothing fires on commit).
+# The finished mp4 comes back as a downloadable artifact on the run page.
+
+on:
+  workflow_dispatch:
+
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Blender 4.2.9 LTS and headless GL
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            xvfb libgl1-mesa-dri libglx-mesa0 libegl-mesa0 \
+            libxi6 libxxf86vm1 libxfixes3 libxrender1 libgomp1 ffmpeg
+          curl -sSL -o /tmp/blender.tar.xz \
+            https://download.blender.org/release/Blender4.2/blender-4.2.9-linux-x64.tar.xz
+          sudo tar -xf /tmp/blender.tar.xz -C /opt
+          echo "/opt/blender-4.2.9-linux-x64" >> "$GITHUB_PATH"
+          blender -v
+
+      - name: Render 240 frames (1080x1920, EEVEE, 6 samples, cast shadows on)
+        run: |
+          mkdir -p frames
+          LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1280x1024x24" \
+            blender -b -noaudio --python washer_scene.py -- \
+              --res 1080x1920 \
+              --samples 6 \
+              --start 1 --end 240 \
+              --shadow 2 \
+              --out "$PWD/frames/f_"
+          ls frames | wc -l
+
+      - name: Encode H.264 mp4
+        run: |
+          ffmpeg -y -framerate 24 -i frames/f_%04d.png \
+            -c:v libx264 -preset slow -crf 18 -pix_fmt yuv420p \
+            -movflags +faststart \
+            washer_proof_10s_1080x1920.mp4
+          ffprobe -v error -show_entries format=duration,size \
+            -show_entries stream=width,height,r_frame_rate \
+            washer_proof_10s_1080x1920.mp4
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: washer-proof-1080x1920
+          path: washer_proof_10s_1080x1920.mp4
+          retention-days: 30
+
+      # Keeps the PNG frames too, so a bad encode can be redone without a re-render.
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: washer-frames
+          path: frames/
+          retention-days: 7
+
+# ---------------------------------------------------------------------------
+# If the single job runs too close to timeout-minutes, split the frame range
+# four ways instead. Replace the render + encode steps with these two jobs:
+#
+#   render:
+#     strategy:
+#       matrix:
+#         chunk: [0, 1, 2, 3]      # frames 1-60, 61-120, 121-180, 181-240
+#     steps:
+#       - ...same install step...
+#       - run: |
+#           START=$(( chunk * 60 + 1 )); END=$(( START + 59 ))
+#           LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1280x1024x24" \
+#             blender -b -noaudio --python washer_scene.py -- \
+#               --res 1080x1920 --samples 6 --start $START --end $END \
+#               --shadow 2 --out "$PWD/frames/f_"
+#       - uses: actions/upload-artifact@v4
+#         with: {name: "frames-${{ matrix.chunk }}", path: frames/}
+#
+#   encode:
+#     needs: render
+#     steps:
+#       - uses: actions/download-artifact@v4   # all four chunks into frames/
+#       - run: ffmpeg -y -framerate 24 -i frames/f_%04d.png -c:v libx264 \
+#                -crf 18 -pix_fmt yuv420p washer_proof_10s_1080x1920.mp4
+# ---------------------------------------------------------------------------
