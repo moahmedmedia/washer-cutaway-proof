@@ -264,6 +264,33 @@ for sx in (-1, 1):
     boolean_cut(shackle, n)
     bpy.data.objects.remove(n, do_unlink=True)
 
+# WHY a chamfer on the leg tips: the curve's fill caps are triangulated n-gons, and in
+# shot 12 the two tips sat inside frame as torn, faceted ends. A real shackle leg is a
+# cylinder that stops, with a machined chamfer on the rim, so the cap edge gets one bevel
+# segment. This is the payoff frame of the film, so the ends have to read as cut metal.
+import bmesh as _bm
+_b = _bm.new()
+_b.from_mesh(shackle.data)
+_caps = [f for f in _b.faces if f.normal.z < -0.9 and len(f.verts) >= 6]
+_edges = set()
+for _f in _caps:
+    for _e in _f.edges:
+        _edges.add(_e)
+print('CHAMFER caps=%d rim_edges=%d' % (len(_caps), len(_edges)))
+_bm.ops.bevel(_b, geom=list(_edges), offset=0.0012, segments=2, profile=0.5, affect='EDGES')
+# WHY the caps are forced flat and the rest auto-smoothed: the fill cap is a fan of
+# triangles sharing vertices with the tube wall, so smooth shading averaged the wall's
+# normals across the cap and the end rendered as a rounded blob with torn facets instead
+# of a machined face. Flat caps plus a 35 degree auto-smooth split give a hard rim.
+for _f in _b.faces:
+    if _f.normal.z < -0.5:
+        _f.smooth = False
+_b.to_mesh(shackle.data)
+_b.free()
+shackle.data.update()
+bpy.context.view_layer.objects.active = shackle
+bpy.ops.object.shade_auto_smooth(angle=0.6109)
+
 # WHY chambers are cut into the body: without them the springs and driver pins float in
 # the open section and read as props resting on a surface. A chamber gives each spring a
 # wall around it, which is what makes it read as captive.
@@ -714,6 +741,17 @@ for _nm, _f0, _f1, _k in (('s01_wide', 1, 0.09, 0.85), ('s05_bores', 0.28, 0.35,
     _c.keyframe_insert('location', frame=B(_f0))
     _c.location = _t.location + _v * _k
     _c.keyframe_insert('location', frame=B(_f1))
+
+# WHY shot 12 gets a push: the shackle finishes its lift at frame 698, so frames 702-789
+# were the same still picture, 3.6 seconds of frozen film to end a film about motion
+# (measured: card frames 723 and 766 came back byte-identical from two separate runs).
+# The brief asked for one slow push in on the open lock. Six percent over the shot.
+_c = bpy.data.objects['s12_orbit']
+_t = _c.constraints[0].target
+_v = _c.location - _t.location
+_c.keyframe_insert('location', frame=B(0.89))
+_c.location = _t.location + _v * 0.94
+_c.keyframe_insert('location', frame=789)
 
 # ---------------------------------------------------------------- render settings
 sc.render.resolution_x = RX
