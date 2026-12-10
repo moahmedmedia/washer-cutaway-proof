@@ -262,7 +262,21 @@ jobs:
           # unproven, not that nothing shipped - check the releases page before publishing by hand.
           GH_REPO: ${{ github.repository }}
         run: |
-          gh release create "hdd-master-${{ github.run_id }}" segs/hdd_master_silent.mp4 \
-            --title "hdd silent master run ${{ github.run_id }}" \
-            --notes "800 frames, 1080x1920, 24 fps, silent picture master for film 2."
-          gh release view "hdd-master-${{ github.run_id }}" --json assets --jq '.assets[].url'
+          TAG="hdd-master-${{ github.run_id }}"
+          ASSET="hdd_master_silent.mp4"
+          # WHY a guard and not a bare create: re-running this job keeps the run id, so the tag
+          # already exists and a bare create would go red on a release that is already correct.
+          # WHY the last two lines, and why they name the asset: a release existing is what made
+          # both publish bugs invisible - once by swallowing an error (|| true), once by
+          # satisfying a check that only asked whether the release was there. Run 48599242852 is
+          # the second kind: green, and its release had no asset at all. The step is green only
+          # when the master is on the release by name.
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "release $TAG already exists - this is a re-run, not creating it again"
+          else
+            gh release create "$TAG" segs/hdd_master_silent.mp4 \
+              --title "hdd silent master run ${{ github.run_id }}" \
+              --notes "800 frames, 1080x1920, 24 fps, silent picture master for film 2."
+          fi
+          gh release view "$TAG" --json assets --jq '.assets[].name' | grep -qx "$ASSET"
+          gh release view "$TAG" --json assets --jq '.assets[].url'
