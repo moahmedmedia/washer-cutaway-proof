@@ -265,11 +265,16 @@ notches = []
 # bites 1.2 mm deep and 4.3 mm wide along the leg.
 NOTCH_R = 0.0025
 NOTCH_OUT = LEG_R + NOTCH_R - 0.0012
+_polys_before_notch = len(shackle.data.polygons)
 for sx in (-1, 1):
     n = cyl('notch%d' % sx, (sx * (LEG_X + NOTCH_OUT), 0.0, 0.0175), NOTCH_R, 0.010,
             M_STEEL_DARK, axis='X', verts=24)
     boolean_cut(shackle, n)
     bpy.data.objects.remove(n, do_unlink=True)
+_notch_delta = len(shackle.data.polygons) - _polys_before_notch
+if not (0 < _notch_delta < 400):
+    raise RuntimeError('GEOMETRY GUARD FAILED: notch boolean changed %d faces' % _notch_delta)
+print('NOTCHCUT faces added %d' % _notch_delta)
 
 # WHY the leg tips are cut flat with a boolean instead of beveled or re-capped: the
 # curve's fill caps are triangle fans that share vertices with the tube wall, and every
@@ -279,6 +284,28 @@ for sx in (-1, 1):
 # leg in x so one cut cannot touch the other end.
 cut_with_box(shackle, (-LEG_X, 0, -0.0139 - 0.01), (0.03, 0.03, 0.02))
 cut_with_box(shackle, (LEG_X, 0, 0.0041 - 0.01), (0.03, 0.03, 0.02))
+# WHY these guards raise instead of printing: the first attempt at fixing these ends
+# selected faces with a vertex-count and normal threshold that matched nothing, then beveled
+# whatever else happened to fit, and the render came back with the tips still torn and two
+# faces damaged at the notch. A selector that matches zero faces has to stop the build, not
+# quietly pick the next best thing.
+def _require(cond, msg):
+    if not cond:
+        raise RuntimeError('GEOMETRY GUARD FAILED: ' + msg)
+
+for _z in (-0.0139, 0.0041):
+    _flat = [p for p in shackle.data.polygons
+             if abs(p.center.z - _z) < 0.0006 and p.normal.z < -0.9 and len(p.vertices) >= 6]
+    _require(len(_flat) == 1, 'expected one flat tip face at z=%.4f, found %d' % (_z, len(_flat)))
+    print('TIPGUARD z=%.4f face verts=%d area=%.8f' % (_z, len(_flat[0].vertices), _flat[0].area))
+_require(NOTCH_R < LEG_R * 0.9,
+         'notch cutter radius %.4f is not smaller than the leg radius %.4f' % (NOTCH_R, LEG_R))
+_require(NOTCH_OUT > NOTCH_R,
+         'notch cutter axis %.4f is inside the leg surface, it would cut through' % NOTCH_OUT)
+_require(abs(NOTCH_OUT - (LEG_R + NOTCH_R - 0.0012)) < 1e-9,
+         'notch depth is no longer the intended 1.2 mm')
+print('NOTCHGUARD r=%.4f out=%.4f depth=%.4f width=%.4f' % (
+    NOTCH_R, NOTCH_OUT, NOTCH_R - NOTCH_OUT + LEG_R, 2 * math.sqrt(max(0.0, NOTCH_R ** 2 - (NOTCH_R - (NOTCH_R - NOTCH_OUT + LEG_R)) ** 2))))
 print('TIPFLAT long leg cut at z=-0.0139, short leg cut at z=0.0041')
 bpy.context.view_layer.objects.active = shackle
 bpy.ops.object.shade_auto_smooth(angle=0.6109)
