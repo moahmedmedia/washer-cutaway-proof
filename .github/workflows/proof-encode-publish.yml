@@ -34,7 +34,12 @@ jobs:
               --title "proof encode publish ${{ github.run_id }}" \
               --notes "temporary proof"
           fi
-          gh release view "$TAG" --json assets --jq '.assets[].name' | grep -qx "$ASSET"
+          gh release view "$TAG" --json assets --jq '.assets[].name' > assets.txt
+          cat assets.txt
+          grep -qx "$ASSET" assets.txt || {
+            echo "::error::release $TAG does not carry $ASSET - assets on it: $(tr '\n' ' ' < assets.txt)"
+            exit 1
+          }
           gh release view "$TAG" --json assets --jq '.assets[].url'
       - name: Publish again (re-run branch, must stay green)
         env:
@@ -50,7 +55,12 @@ jobs:
               --title "proof encode publish ${{ github.run_id }}" \
               --notes "temporary proof"
           fi
-          gh release view "$TAG" --json assets --jq '.assets[].name' | grep -qx "$ASSET"
+          gh release view "$TAG" --json assets --jq '.assets[].name' > assets.txt
+          cat assets.txt
+          grep -qx "$ASSET" assets.txt || {
+            echo "::error::release $TAG does not carry $ASSET - assets on it: $(tr '\n' ' ' < assets.txt)"
+            exit 1
+          }
           gh release view "$TAG" --json assets --jq '.assets[].url'
 
   release-exists-wrong-asset:
@@ -70,6 +80,11 @@ jobs:
           head -c 1024 /dev/urandom > other.bin
           gh release create "$TAG" other.bin --title "wrong asset" --notes "wrong asset"
           echo "--- release exists, but not with the master on it; the assertion must fail here ---"
-          gh release view "$TAG" --json assets --jq '.assets[].name' | grep -qx "$ASSET"
+          gh release view "$TAG" --json assets --jq '.assets[].name' > assets.txt
+          cat assets.txt
+          grep -qx "$ASSET" assets.txt || {
+            echo "::error::release $TAG does not carry $ASSET - assets on it: $(tr '\n' ' ' < assets.txt)"
+            exit 1
+          }
           echo "VIEW_MARKER_THE_SEQUENCE_CONTINUED"
           gh release view "$TAG" --json assets --jq '.assets[].url'
