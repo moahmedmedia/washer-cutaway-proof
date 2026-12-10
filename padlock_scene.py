@@ -753,13 +753,18 @@ sc.camera = bpy.data.objects['s01_wide']
 # WHY these two shots are solved to 0.34 and pushed to 0.40 and not the sheet's distances:
 # the band is the rule, and a subject solved to 40 percent fills the band exactly, so any
 # push at all would break it. Solving a little wide leaves room for the push to land on 0.40.
-for _nm, _f0, _f1, _k in (('s01_wide', 1, 0.09, 0.85), ('s05_bores', 0.28, 0.35, 0.85)):
+# WHY these are raw frame numbers and not B() of a beat: the first shot's push used to be
+# keyframed at B(1), and B(1) is 1*F_END = 789, not frame 1. So the push ran from frame 71
+# to frame 789 instead of 1 to 71, which left the whole opening shot frozen at its pushed-in
+# position: measured on the master, frames 1, 35 and 70 are identical to within 7 of 255 on
+# 0.03 percent of pixels. The shot's own frames are 1 to 70, so its push belongs there.
+for _nm, _f0, _f1, _k in (('s01_wide', 1, 71, 0.85), ('s05_bores', 221, 276, 0.85)):
     _c = bpy.data.objects[_nm]
     _t = _c.constraints[0].target
     _v = _c.location - _t.location
-    _c.keyframe_insert('location', frame=B(_f0))
+    _c.keyframe_insert('location', frame=_f0)
     _c.location = _t.location + _v * _k
-    _c.keyframe_insert('location', frame=B(_f1))
+    _c.keyframe_insert('location', frame=_f1)
 
 # WHY shot 12 gets a push: the shackle finishes its lift at frame 698, so frames 702-789
 # were the same still picture, 3.6 seconds of frozen film to end a film about motion
