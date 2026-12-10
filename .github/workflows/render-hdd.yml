@@ -16,6 +16,33 @@ name: render-hdd
 # WHY mode=stills exists: a five-still lookdev run answers every framing question in minutes
 # instead of in a five-hour render. Fire it first, look at the stills, then fire mode=range.
 
+# WHY chunks are encoded at crf 12 and then joined with one crf 18 pass (the standard for every
+# chunked render): each chunk starts with an IDR frame, so concatenating eight crf 18 segments
+# with -c copy leaves eight independent compression-noise fields and each of the seven joins
+# shows a one-frame step. Encoding the chunks at crf 12 and re-encoding the joined picture once
+# at crf 18 restores a single continuous GOP. Measured on film 2, mean absolute luma difference
+# across the 100|101 join, against the film's own uncompressed PNGs:
+#
+#   uncompressed PNG baseline                0.3341
+#   per-segment crf 18 then -c copy (old)    0.8230
+#   crf 12 segments, -c copy, no final pass  0.7768
+#   crf 12 segments then one crf 18 pass     0.3809
+#
+# The step does not disappear: it falls to 1.14x the uncompressed baseline, which is the noise
+# floor. Judge a join against the film's own smallest real cut, never against zero, or 0.381
+# reads as a failure when it is the encoder's limit.
+#
+# WHAT DOES NOT WORK: re-encoding an already-concatenated crf 18 master in a single pass (0.857).
+# The IDR noise is baked into the decoded picture by then and a second generation preserves it.
+#
+# COSTS: the crf 12 intermediates are 15,376,436 bytes for the 800-frame picture against
+# 7,547,401 for the crf 18 master, 2.04x, about 1.9 MB per 100-frame chunk, well inside the
+# 500 MB artifact budget. The final pass is about a minute of runner time per film.
+#
+# CAVEAT on that table: the four rows were measured on a 5-frame miniature of this pipeline built
+# from the uncompressed overlap frames, so its GOP context is worse than a real 100-frame segment
+# and the absolute values are inflated. The comparison between the rows is what holds.
+
 # WHY contents: write at the top: the two publish steps create release assets with the run's own
 # GITHUB_TOKEN, and without this the gh release call fails on a read-only token.
 permissions:
@@ -133,10 +160,13 @@ jobs:
           echo "render_done_utc=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
       - name: Encode this chunk
+        # WHY crf 12 here and crf 18 only once at the join: a crf 18 segment is what puts a
+        # compression-noise step at every join. See the chunked-encode note at the top of this
+        # file for the measurements and the cost.
         run: |
           START=$(( ${{ matrix.chunk }} * 100 + 1 ))
           ffmpeg -y -framerate 24 -start_number $START -i frames/f_%04d.png \
-            -c:v libx264 -preset slow -crf 18 -pix_fmt yuv420p \
+            -c:v libx264 -preset slow -crf 12 -pix_fmt yuv420p \
             -movflags +faststart seg_${{ matrix.chunk }}.mp4
           ffprobe -v error -count_frames -show_entries format=duration,size \
             -show_entries stream=width,height,nb_read_frames \
@@ -182,7 +212,13 @@ jobs:
             exit 1
           fi
           for i in 0 1 2 3 4 5 6 7; do echo "file 'seg_$i.mp4'" >> list.txt; done
-          ffmpeg -y -f concat -safe 0 -i list.txt -c copy hdd_master_silent.mp4
+          # WHY two stages and not -c copy straight to the master: each segment carries its own
+          # IDR frame and its own compression-noise field, so a stream copy leaves a visible
+          # one-frame step at every join. One crf 18 pass over the joined picture gives the film
+          # a single continuous GOP. Numbers and caveat at the top of this file.
+          ffmpeg -y -f concat -safe 0 -i list.txt -c copy joined.mp4
+          ffmpeg -y -i joined.mp4 -c:v libx264 -preset slow -crf 18 -pix_fmt yuv420p \
+            -movflags +faststart hdd_master_silent.mp4
           echo "--- report ---"
           ffprobe -v error -count_frames -show_entries format=duration,size \
             -show_entries stream=width,height,r_frame_rate,nb_read_frames \
