@@ -127,7 +127,12 @@ jobs:
           fi
           # green only if the release really carries the zip, so "the release exists" cannot pass
           # as "the asset published"
-          gh release view "$TAG" --json assets --jq '.assets[].name' | grep -qx "$ZIP"
+          gh release view "$TAG" --json assets --jq '.assets[].name' > assets.txt
+          cat assets.txt
+          grep -qx "$ZIP" assets.txt || {
+            echo "::error::release $TAG does not carry $ZIP - assets on it: $(tr '\n' ' ' < assets.txt)"
+            exit 1
+          }
           gh release view "$TAG" --json assets --jq '.assets[].url'
 
   render:
@@ -278,5 +283,10 @@ jobs:
               --title "hdd silent master run ${{ github.run_id }}" \
               --notes "800 frames, 1080x1920, 24 fps, silent picture master for film 2."
           fi
-          gh release view "$TAG" --json assets --jq '.assets[].name' | grep -qx "$ASSET"
+          gh release view "$TAG" --json assets --jq '.assets[].name' > assets.txt
+          cat assets.txt
+          grep -qx "$ASSET" assets.txt || {
+            echo "::error::release $TAG does not carry $ASSET - assets on it: $(tr '\n' ' ' < assets.txt)"
+            exit 1
+          }
           gh release view "$TAG" --json assets --jq '.assets[].url'
