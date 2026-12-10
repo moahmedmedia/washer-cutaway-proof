@@ -1,0 +1,199 @@
+name: render-hdd
+
+# Renders film 2, the hard drive cutaway: 800 frames at 1080x1920, 24 fps, on standard runners
+# with Blender's EEVEE through Mesa software GL under Xvfb. No GPU needed.
+#
+# WHY eight parallel chunks: film 1 measured 28 to 45 s per frame at this scene's weight, so 800
+# frames is 6 to 10 hours, which does not fit inside a single job's limit. Eight chunks of 100
+# frames run concurrently and each finishes in roughly 50 to 80 minutes. The chunks are
+# independent because every animation and camera in hdd_scene.py is keyed in FILM frames against
+# a constant F_END of 800, so --start/--end only select which frames this job writes.
+#
+# WHY only mp4 artifacts leave each job: 100 PNG frames at 1080x1920 is about 150 MB, and the
+# account's artifact storage is 500 MB in total. Each chunk encodes its own segment and uploads
+# only that; the encode job concatenates the eight segments into the silent master.
+#
+# WHY mode=stills exists: a five-still lookdev run answers every framing question in minutes
+# instead of in a five-hour render. Fire it first, look at the stills, then fire mode=range.
+
+# WHY contents: write at the top: the two publish steps create release assets with the run's own
+# GITHUB_TOKEN, and without this the gh release call fails on a read-only token.
+permissions:
+  contents: write
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'stills or range'
+        default: 'range'
+      frames:
+        description: 'stills only: comma-separated film frames'
+        default: '40,120,200,290,370,430,500,600,760'
+      res:
+        description: 'Resolution WxH'
+        default: '1080x1920'
+      samples:
+        description: 'EEVEE render samples'
+        default: '12'
+
+jobs:
+  stills:
+    if: github.event.inputs.mode == 'stills'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Blender 4.2.9 LTS and headless GL
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            xvfb libgl1 libegl1 libglx0 libgl1-mesa-dri libglx-mesa0 libegl-mesa0 \
+            libgles2 libsm6 libice6 libxkbcommon0 libxrandr2 libxinerama1 libxcursor1 \
+            libxi6 libxxf86vm1 libxfixes3 libxrender1 libgomp1 ffmpeg
+          curl -sSL -o /tmp/blender.tar.xz \
+            https://download.blender.org/release/Blender4.2/blender-4.2.9-linux-x64.tar.xz
+          sudo tar -xf /tmp/blender.tar.xz -C /opt
+          test -x /opt/blender-4.2.9-linux-x64/blender
+          /opt/blender-4.2.9-linux-x64/blender -v
+
+      - name: Render the requested stills
+        run: |
+          mkdir -p lookdev
+          LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1280x1024x24" \
+            /opt/blender-4.2.9-linux-x64/blender -b -noaudio --python hdd_scene.py -- \
+              --res "${{ github.event.inputs.res || '1080x1920' }}" \
+              --samples "${{ github.event.inputs.samples || '12' }}" \
+              --shadow 2 \
+              --stills "${{ github.event.inputs.frames }}" \
+              --out "$PWD/lookdev/look_"
+          ls -la lookdev
+          for f in lookdev/look_*.png; do echo "$f $(sha256sum "$f" | cut -c1-16)"; done
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hdd-stills
+          path: lookdev/
+          retention-days: 14
+
+      # WHY a release asset as well as an artifact: artifacts need an authenticated API call to
+      # fetch, and the desk that has to look at these frames works from a plain URL. The repo is
+      # public, so a release asset is a stable, hashable link anyone can pull with curl.
+      - name: Publish the stills as a release asset
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cd lookdev && zip -q ../hdd-stills-${{ github.run_id }}.zip *.png && cd ..
+          gh release create "stills-${{ github.run_id }}" hdd-stills-${{ github.run_id }}.zip \
+            --title "hdd stills run ${{ github.run_id }}" \
+            --notes "Lookdev stills for the hard drive film, frames ${{ github.event.inputs.frames }}." || true
+          gh release view "stills-${{ github.run_id }}" --json assets --jq '.assets[].url'
+
+  render:
+    if: github.event.inputs.mode == 'range'
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    strategy:
+      fail-fast: false
+      matrix:
+        chunk: [0, 1, 2, 3, 4, 5, 6, 7]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Blender 4.2.9 LTS and headless GL
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            xvfb libgl1 libegl1 libglx0 libgl1-mesa-dri libglx-mesa0 libegl-mesa0 \
+            libgles2 libsm6 libice6 libxkbcommon0 libxrandr2 libxinerama1 libxcursor1 \
+            libxi6 libxxf86vm1 libxfixes3 libxrender1 libgomp1 ffmpeg
+          curl -sSL -o /tmp/blender.tar.xz \
+            https://download.blender.org/release/Blender4.2/blender-4.2.9-linux-x64.tar.xz
+          sudo tar -xf /tmp/blender.tar.xz -C /opt
+          echo "/opt/blender-4.2.9-linux-x64" >> "$GITHUB_PATH"
+          test -x /opt/blender-4.2.9-linux-x64/blender
+          /opt/blender-4.2.9-linux-x64/blender -v
+
+      - name: Render this chunk
+        run: |
+          START=$(( ${{ matrix.chunk }} * 100 + 1 ))
+          END=$(( START + 99 ))
+          echo "chunk ${{ matrix.chunk }} frames $START-$END"
+          echo "start_utc=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          mkdir -p frames
+          LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1280x1024x24" \
+            blender -b -noaudio --python hdd_scene.py -- \
+              --res "${{ github.event.inputs.res || '1080x1920' }}" \
+              --samples "${{ github.event.inputs.samples || '12' }}" \
+              --start $START --end $END \
+              --shadow 2 \
+              --out "$PWD/frames/f_"
+          echo "rendered $(ls frames | wc -l) frames"
+          echo "render_done_utc=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+
+      - name: Encode this chunk
+        run: |
+          START=$(( ${{ matrix.chunk }} * 100 + 1 ))
+          ffmpeg -y -framerate 24 -start_number $START -i frames/f_%04d.png \
+            -c:v libx264 -preset slow -crf 18 -pix_fmt yuv420p \
+            -movflags +faststart seg_${{ matrix.chunk }}.mp4
+          ffprobe -v error -count_frames -show_entries format=duration,size \
+            -show_entries stream=width,height,nb_read_frames \
+            seg_${{ matrix.chunk }}.mp4
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: seg-${{ matrix.chunk }}
+          path: seg_${{ matrix.chunk }}.mp4
+          retention-days: 2
+
+  encode:
+    needs: render
+    if: github.event.inputs.mode == 'range'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Install ffmpeg
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg
+          ffmpeg -version | head -1
+
+      - name: Collect the eight segments
+        uses: actions/download-artifact@v4
+        with:
+          pattern: seg-*
+          merge-multiple: true
+          path: segs
+
+      - name: Concatenate and report
+        run: |
+          cd segs
+          ls -la
+          for i in 0 1 2 3 4 5 6 7; do echo "file 'seg_$i.mp4'" >> list.txt; done
+          ffmpeg -y -f concat -safe 0 -i list.txt -c copy hdd_master_silent.mp4
+          echo "--- report ---"
+          ffprobe -v error -count_frames -show_entries format=duration,size \
+            -show_entries stream=width,height,r_frame_rate,nb_read_frames \
+            hdd_master_silent.mp4
+          sha256sum hdd_master_silent.mp4
+          stat -c '%n %s bytes' hdd_master_silent.mp4
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hdd-master-silent
+          path: segs/hdd_master_silent.mp4
+          retention-days: 30
+
+      # WHY the master also goes out as a release asset: the film desk pulls it with curl from a
+      # public URL and hashes exactly the bytes that will be composited. An artifact id in a run
+      # is a claim; a downloaded file with a sha256 is the film.
+      - name: Publish the silent master as a release asset
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "hdd-master-${{ github.run_id }}" segs/hdd_master_silent.mp4 \
+            --title "hdd silent master run ${{ github.run_id }}" \
+            --notes "800 frames, 1080x1920, 24 fps, silent picture master for film 2." || true
+          gh release view "hdd-master-${{ github.run_id }}" --json assets --jq '.assets[].url'
