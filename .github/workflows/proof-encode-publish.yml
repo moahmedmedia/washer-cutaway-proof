@@ -1,0 +1,75 @@
+name: proof-encode-publish
+
+# Temporary, deleted after the proof. Runs the encode publish step's exact script in a job shaped
+# like the encode job: NO checkout, GH_REPO set. Three proofs: the create branch, the re-run
+# branch, and the case that matters most - a release that exists with the wrong asset on it,
+# which must go red instead of green.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  guard-and-rerun:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Make a fake master
+        run: |
+          mkdir -p segs
+          head -c 4096 /dev/urandom > segs/hdd_master_silent.mp4
+          sha256sum segs/hdd_master_silent.mp4
+      - name: Publish (create branch)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          TAG="proof-encode-${{ github.run_id }}"
+          ASSET="hdd_master_silent.mp4"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "release $TAG already exists - this is a re-run, not creating it again"
+          else
+            gh release create "$TAG" segs/hdd_master_silent.mp4 \
+              --title "proof encode publish ${{ github.run_id }}" \
+              --notes "temporary proof"
+          fi
+          gh release view "$TAG" --json assets --jq '.assets[].name' | grep -qx "$ASSET"
+          gh release view "$TAG" --json assets --jq '.assets[].url'
+      - name: Publish again (re-run branch, must stay green)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          TAG="proof-encode-${{ github.run_id }}"
+          ASSET="hdd_master_silent.mp4"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "release $TAG already exists - this is a re-run, not creating it again"
+          else
+            gh release create "$TAG" segs/hdd_master_silent.mp4 \
+              --title "proof encode publish ${{ github.run_id }}" \
+              --notes "temporary proof"
+          fi
+          gh release view "$TAG" --json assets --jq '.assets[].name' | grep -qx "$ASSET"
+          gh release view "$TAG" --json assets --jq '.assets[].url'
+
+  release-exists-wrong-asset:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      # This job is SUPPOSED to go red. It builds the shape of run 48599242852: a release that
+      # exists, and does not carry the master. The assertion must catch it and stop before the
+      # view, instead of reporting the run green with nothing published.
+      - name: A release with the wrong asset must fail the step
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          TAG="proof-wrong-asset-${{ github.run_id }}"
+          ASSET="hdd_master_silent.mp4"
+          head -c 1024 /dev/urandom > other.bin
+          gh release create "$TAG" other.bin --title "wrong asset" --notes "wrong asset"
+          echo "--- release exists, but not with the master on it; the assertion must fail here ---"
+          gh release view "$TAG" --json assets --jq '.assets[].name' | grep -qx "$ASSET"
+          echo "VIEW_MARKER_THE_SEQUENCE_CONTINUED"
+          gh release view "$TAG" --json assets --jq '.assets[].url'
