@@ -1,0 +1,74 @@
+name: proof-public-view
+
+# Temporary, deleted after the proof. Proves the last line of the publish rule: an authenticated
+# check cannot tell you a link works. One job publishes for real and must fetch its own asset
+# anonymously with a 200; the other publishes the same asset as a DRAFT, which every authenticated
+# check above it accepts, and must go red on the anonymous fetch.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  published-must-be-readable:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Publish and read it back anonymously
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          TAG="proof-public-${{ github.run_id }}"
+          ASSET="hdd_master_silent.mp4"
+          head -c 4096 /dev/urandom > "$ASSET"
+          gh release create "$TAG" "$ASSET" --title "public proof" --notes "public proof"
+          gh release view "$TAG" --json assets --jq '.assets[].name' > assets.txt
+          cat assets.txt
+          grep -qx "$ASSET" assets.txt || { echo "::error::release $TAG does not carry $ASSET"; exit 1; }
+          DL="https://github.com/${{ github.repository }}/releases/download/$TAG/$ASSET"
+          CODE=""
+          for i in 1 2 3 4 5 6; do
+            CODE=$(curl -s -o /dev/null -w '%{http_code}' -L "$DL")
+            echo "anonymous GET $DL -> $CODE"
+            [ "$CODE" = "200" ] && break
+            sleep 5
+          done
+          test "$CODE" = "200" || {
+            echo "::error::$DL is not publicly readable (HTTP $CODE) - the release is a draft, or the asset is not published"
+            exit 1
+          }
+
+  draft-must-fail:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      # SUPPOSED to go red. The draft passes the authenticated asset check - the asset really is on
+      # the release - and must still fail, because nobody can open it.
+      - name: A draft passes every private check and must fail the public one
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          TAG="proof-draft-${{ github.run_id }}"
+          ASSET="hdd_master_silent.mp4"
+          head -c 4096 /dev/urandom > "$ASSET"
+          gh release create "$TAG" "$ASSET" --draft --title "draft proof" --notes "draft proof"
+          gh release view "$TAG" --json assets --jq '.assets[].name' > assets.txt
+          cat assets.txt
+          grep -qx "$ASSET" assets.txt || { echo "::error::release $TAG does not carry $ASSET"; exit 1; }
+          echo "--- the authenticated check passed: the asset IS on the release. Now the public one:"
+          DL="https://github.com/${{ github.repository }}/releases/download/$TAG/$ASSET"
+          CODE=""
+          for i in 1 2 3 4 5 6; do
+            CODE=$(curl -s -o /dev/null -w '%{http_code}' -L "$DL")
+            echo "anonymous GET $DL -> $CODE"
+            [ "$CODE" = "200" ] && break
+            sleep 5
+          done
+          test "$CODE" = "200" || {
+            echo "::error::$DL is not publicly readable (HTTP $CODE) - the release is a draft, or the asset is not published"
+            exit 1
+          }
+          echo "VIEW_MARKER_THE_SEQUENCE_CONTINUED"
