@@ -43,6 +43,19 @@ name: render-hdd
 # from the uncompressed overlap frames, so its GOP context is worse than a real 100-frame segment
 # and the absolute values are inflated. The comparison between the rows is what holds.
 
+# WHY the publish steps are shaped the way they are: a publish step is green only when it has read
+# back what it published. Three ways a publish can lie, all seen in one night (2026-12-10):
+#   1. an error swallowed - `|| true` after gh release create hid "fatal: not a git repository"
+#      and made the follow-up view the line that went red (run 48577104058, which created nothing;
+#      the asset that exists there was published by hand afterwards);
+#   2. a check asking whether a thing exists instead of whether the right thing is on it - run
+#      48599242852 concluded green with a release that had no asset at all;
+#   3. a check that fails without saying why - `grep -qx` exits 1 silently, so the step would go
+#      red with an empty log.
+# All three are the same error in different clothes: the step asserting something about the world
+# instead of reading the world. So both publish steps name the asset, assert it by name, print what
+# the release actually carries when the assertion fails, and only then report the URL.
+
 # WHY contents: write at the top: the two publish steps create release assets with the run's own
 # GITHUB_TOKEN, and without this the gh release call fails on a read-only token.
 permissions:
