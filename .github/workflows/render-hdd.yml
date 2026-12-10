@@ -238,8 +238,15 @@ jobs:
       - name: Publish the silent master as a release asset
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # WHY GH_REPO: this job never checks the repo out - it only needs the downloaded
+          # segments - so gh cannot infer the repository from a git remote and dies with
+          # "fatal: not a git repository". That is what broke the publish step of run
+          # 48577104058 while the encode itself succeeded. GH_REPO names the repo directly, so
+          # the release calls never touch git. The create is not followed by || true: a masked
+          # failure here turns the next call red and hides the real cause.
+          GH_REPO: ${{ github.repository }}
         run: |
           gh release create "hdd-master-${{ github.run_id }}" segs/hdd_master_silent.mp4 \
             --title "hdd silent master run ${{ github.run_id }}" \
-            --notes "800 frames, 1080x1920, 24 fps, silent picture master for film 2." || true
+            --notes "800 frames, 1080x1920, 24 fps, silent picture master for film 2."
           gh release view "hdd-master-${{ github.run_id }}" --json assets --jq '.assets[].url'
