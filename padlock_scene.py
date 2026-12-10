@@ -258,36 +258,28 @@ shackle = bpy.context.object
 
 # notches in the shackle legs where the bolts seat
 notches = []
+# WHY the notch cutter is small and offset outward: a cutter of the leg's own radius on
+# the leg's own axis removes almost the entire cross-section and leaves a thin folded shell,
+# which is what rendered as crumpled metal with a diagonal tear on both legs in shot 12.
+# A bolt seat is a shallow groove: radius 2.5 mm, axis 5.5 mm out from the leg axis, which
+# bites 1.2 mm deep and 4.3 mm wide along the leg.
+NOTCH_R = 0.0025
+NOTCH_OUT = LEG_R + NOTCH_R - 0.0012
 for sx in (-1, 1):
-    n = cyl('notch%d' % sx, (sx * LEG_X, 0.0, 0.0175), LEG_R * 1.0, 0.010,
+    n = cyl('notch%d' % sx, (sx * (LEG_X + NOTCH_OUT), 0.0, 0.0175), NOTCH_R, 0.010,
             M_STEEL_DARK, axis='X', verts=24)
     boolean_cut(shackle, n)
     bpy.data.objects.remove(n, do_unlink=True)
 
-# WHY a chamfer on the leg tips: the curve's fill caps are triangulated n-gons, and in
-# shot 12 the two tips sat inside frame as torn, faceted ends. A real shackle leg is a
-# cylinder that stops, with a machined chamfer on the rim, so the cap edge gets one bevel
-# segment. This is the payoff frame of the film, so the ends have to read as cut metal.
-import bmesh as _bm
-_b = _bm.new()
-_b.from_mesh(shackle.data)
-_caps = [f for f in _b.faces if f.normal.z < -0.9 and len(f.verts) >= 6]
-_edges = set()
-for _f in _caps:
-    for _e in _f.edges:
-        _edges.add(_e)
-print('CHAMFER caps=%d rim_edges=%d' % (len(_caps), len(_edges)))
-_bm.ops.bevel(_b, geom=list(_edges), offset=0.0012, segments=2, profile=0.5, affect='EDGES')
-# WHY the caps are forced flat and the rest auto-smoothed: the fill cap is a fan of
-# triangles sharing vertices with the tube wall, so smooth shading averaged the wall's
-# normals across the cap and the end rendered as a rounded blob with torn facets instead
-# of a machined face. Flat caps plus a 35 degree auto-smooth split give a hard rim.
-for _f in _b.faces:
-    if _f.normal.z < -0.5:
-        _f.smooth = False
-_b.to_mesh(shackle.data)
-_b.free()
-shackle.data.update()
+# WHY the leg tips are cut flat with a boolean instead of beveled or re-capped: the
+# curve's fill caps are triangle fans that share vertices with the tube wall, and every
+# attempt to bevel or refill them either selected the wrong faces or left a torn rim. A
+# boolean against a box gives a guaranteed flat, manifold end face with a hard 90 degree
+# rim, which is what a machined shackle leg looks like. Each box is kept clear of the other
+# leg in x so one cut cannot touch the other end.
+cut_with_box(shackle, (-LEG_X, 0, -0.0139 - 0.01), (0.03, 0.03, 0.02))
+cut_with_box(shackle, (LEG_X, 0, 0.0041 - 0.01), (0.03, 0.03, 0.02))
+print('TIPFLAT long leg cut at z=-0.0139, short leg cut at z=0.0041')
 bpy.context.view_layer.objects.active = shackle
 bpy.ops.object.shade_auto_smooth(angle=0.6109)
 
