@@ -51,10 +51,16 @@ name: render-hdd
 #   2. a check asking whether a thing exists instead of whether the right thing is on it - run
 #      48599242852 concluded green with a release that had no asset at all;
 #   3. a check that fails without saying why - `grep -qx` exits 1 silently, so the step would go
-#      red with an empty log.
-# All three are the same error in different clothes: the step asserting something about the world
+#      red with an empty log;
+#   4. the private view mistaken for the public one - a draft release satisfies every authenticated
+#      check there is and serves 404 to the world. Run 48599242852's release was a draft: gh's
+#      release view found it, so the check passed, and the download URL never resolved for anyone.
+# All four are the same error in different clothes: the step asserting something about the world
 # instead of reading the world. So both publish steps name the asset, assert it by name, print what
-# the release actually carries when the assertion fails, and only then report the URL.
+# the release actually carries when the assertion fails, then fetch the asset URL anonymously -
+# the only check that answers "can someone open this" - and only then report it.
+# An instrument is only as good as knowing what it is pointed at: every check above was pointed at
+# the private view, so all of them agreed and all of them answered a different question.
 
 # WHY contents: write at the top: the two publish steps create release assets with the run's own
 # GITHUB_TOKEN, and without this the gh release call fails on a read-only token.
@@ -147,6 +153,20 @@ jobs:
             exit 1
           }
           gh release view "$TAG" --json assets --jq '.assets[].url'
+          # the public view, unauthenticated: the only check that answers "can someone open this".
+          # A draft release passes every authenticated check above and 404s here.
+          DL="https://github.com/${{ github.repository }}/releases/download/$TAG/$ZIP"
+          CODE=""
+          for i in 1 2 3 4 5 6; do
+            CODE=$(curl -s -o /dev/null -w '%{http_code}' -L "$DL")
+            echo "anonymous GET $DL -> $CODE"
+            [ "$CODE" = "200" ] && break
+            sleep 5
+          done
+          test "$CODE" = "200" || {
+            echo "::error::$DL is not publicly readable (HTTP $CODE) - the release is a draft, or the asset is not published"
+            exit 1
+          }
 
   render:
     if: github.event.inputs.mode == 'range'
@@ -303,3 +323,17 @@ jobs:
             exit 1
           }
           gh release view "$TAG" --json assets --jq '.assets[].url'
+          # the public view, unauthenticated: the only check that answers "can someone open this".
+          # A draft release passes every authenticated check above and 404s here.
+          DL="https://github.com/${{ github.repository }}/releases/download/$TAG/$ASSET"
+          CODE=""
+          for i in 1 2 3 4 5 6; do
+            CODE=$(curl -s -o /dev/null -w '%{http_code}' -L "$DL")
+            echo "anonymous GET $DL -> $CODE"
+            [ "$CODE" = "200" ] && break
+            sleep 5
+          done
+          test "$CODE" = "200" || {
+            echo "::error::$DL is not publicly readable (HTTP $CODE) - the release is a draft, or the asset is not published"
+            exit 1
+          }
