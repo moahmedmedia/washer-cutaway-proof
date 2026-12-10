@@ -150,7 +150,11 @@ jobs:
 
   encode:
     needs: render
-    if: github.event.inputs.mode == 'range'
+    # WHY always() and not the implicit success(): with the implicit condition a single red chunk
+    # skips this job entirely and the night produces no master at all, which is the failure the
+    # dispatch desk warned about. With always() the job runs, names the segments that are missing,
+    # and recovery is "re-run the failed chunk, then re-run this job" instead of a fresh render.
+    if: always() && github.event.inputs.mode == 'range'
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
@@ -171,6 +175,12 @@ jobs:
         run: |
           cd segs
           ls -la
+          missing=""
+          for i in 0 1 2 3 4 5 6 7; do [ -s "seg_$i.mp4" ] || missing="$missing $i"; done
+          if [ -n "$missing" ]; then
+            echo "::error::missing segment(s):$missing - re-run the failed render chunk(s), then re-run this job"
+            exit 1
+          fi
           for i in 0 1 2 3 4 5 6 7; do echo "file 'seg_$i.mp4'" >> list.txt; done
           ffmpeg -y -f concat -safe 0 -i list.txt -c copy hdd_master_silent.mp4
           echo "--- report ---"

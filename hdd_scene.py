@@ -199,7 +199,7 @@ def _require(cond, msg):
 # dark world around it, so it rendered as a black hole with a white square in it. A slightly
 # blurred reflection spreads the panels into a bright disc with a soft falloff, which is what a
 # polished platter looks like under a studio softbox and what makes the arm read on top of it.
-M_PLATTER = mat('platter', (0.88, 0.89, 0.91), rough=0.14, metal=1.0)
+M_PLATTER = mat('platter', (0.84, 0.85, 0.88), rough=0.30, metal=0.9)
 # WHY 0.55 metallic and not 1.0: a fully metallic lid only shows what it reflects, and with a
 # dark studio it rendered almost black. Painted steel picks up the key as well as reflecting it.
 M_CASE = mat('case', (0.58, 0.60, 0.63), rough=0.34, metal=0.55)
@@ -245,7 +245,7 @@ PLAT_T = 0.00127
 PLAT_TOP = 0.01250
 PC = Vector((0.000, 0.0120, 0.0))                   # platter axis, XY
 HUB_R = 0.0125                                      # 25 mm clamp ring
-PV = Vector((-0.0280, -0.0440, 0.0))                # actuator pivot
+PV = Vector((-0.0360, -0.0580, 0.0))                # actuator pivot, front-left corner
 ARM_Z = 0.01450
 GAP = 0.00030                                       # declared compromise 2
 
@@ -335,8 +335,13 @@ for _o in [motor, platter, hub, hubcap] + screws:
 # ---------------------------------------------------------------- actuator
 # Head position: on the platter at 30 mm radius, on the near-left side, which is the side the
 # s04 low camera and the s05 macro see without the case wall in front of the lens.
-_hr = 0.0300
-_hdir = Vector((-0.46, -0.89, 0)).normalized()
+# WHY radius 42 mm and not 30: at 30 the head sat well inside the disc, so a macro frame around it
+# held nothing but featureless platter and whatever was behind it. At 42 the head is on the outer
+# track, 5.5 mm from the rim, so the rim lands in frame behind the head and the shot says "head over
+# the edge of a spinning disc" without a caption. It is also the outer track the narration calls
+# "a hundred and twenty kilometres an hour".
+_hr = 0.0420
+_hdir = (PV - Vector((PC.x, PC.y, 0))).normalized()
 HEAD = Vector((PC.x, PC.y, 0)) + _hdir * _hr
 HEAD.z = PLAT_TOP + GAP
 
@@ -372,11 +377,11 @@ _yoke = box('yoke', (COIL.x, COIL.y - 0.0044, ARM_Z), (0.0150, 0.0018, 0.0090), 
 # head suspension + slider. The suspension is a thin steel strip off the arm tip; the slider is
 # the dark block at the very end, a hair above the platter.
 _sus = prism('suspension', (ATIP.x, ATIP.y),
-             (HEAD.x, HEAD.y), 0.0024, 0.0011, 0.00014, ARM_Z - 0.0001,
+             (HEAD.x, HEAD.y), 0.0026, 0.00055, 0.00013, ARM_Z - 0.0001,
              M_STEEL_DARK, z1=PLAT_TOP + GAP + 0.00016)
 parent_to(_sus, armpivot)
-slider = box('slider', (HEAD.x, HEAD.y, PLAT_TOP + GAP + 0.00015), (0.0017, 0.0013, 0.00030),
-             M_DARK, bev=0.00005, sm=True)
+slider = box('slider', (HEAD.x, HEAD.y, PLAT_TOP + GAP + 0.00014), (0.00145, 0.00110, 0.00028),
+             M_DARK, bev=0.00004, sm=True)
 parent_to(slider, armpivot)
 
 # screws holding the case floor and the arm pivot
@@ -456,7 +461,7 @@ for _f, _deg in SEEK:
 
 # the gap closes to nothing in s08: the slider drops onto the surface, and the score mark
 # appears where it lands. The suspension and slider drop together (they are one assembly).
-TOUCH_A, TOUCH_B = 600, 622
+TOUCH_A, TOUCH_B = 578, 600
 for _o in (slider, _sus):
     _o.keyframe_insert('location', frame=TOUCH_A)
     _o.location.z -= GAP + 0.00002
@@ -465,7 +470,7 @@ for _o in (slider, _sus):
 
 
 # s09: the arm lowers and the head settles as the motor stops
-for _f, _dz in ((668, 0.0), (686, -0.00025), (800, -0.00025)):
+for _f, _dz in ((686, 0.0), (699, -0.00025), (800, -0.00025)):
     armpivot.location = (PV.x, PV.y, _dz)
     armpivot.keyframe_insert('location', index=2, frame=_f)
 
@@ -479,18 +484,18 @@ def vis(ob, spans):
 
 vis(case_sealed, [(1, True), (81, True), (82, False)])
 vis(lid_sealed, [(1, True), (81, True), (82, False)])
-vis(gasket, [(1, True), (81, True), (82, False), (686, True), (800, True)])
+vis(gasket, [(1, True), (81, True), (82, False), (664, True), (800, True)])
 vis(case_open, [(1, False), (82, True)])
-vis(lid_return, [(1, False), (686, True)])
+vis(lid_return, [(1, False), (664, True)])
 vis(hair, [(1, False), (405, False), (406, True), (459, True), (460, False)])
-vis(score, [(1, False), (617, False), (618, True)])
+vis(score, [(1, False), (597, False), (598, True)])
 vis(motor, [(1, True)])
 
 # the lid slides in from the far side and stops over the far half
 lid_return.location = (0, 0.0590 + 0.050, CASE_Z - 0.0008)
-lid_return.keyframe_insert('location', frame=686)
+lid_return.keyframe_insert('location', frame=664)
 lid_return.location = (0, 0.0590, CASE_Z - 0.0008)
-lid_return.keyframe_insert('location', frame=698)
+lid_return.keyframe_insert('location', frame=678)
 lid_return.keyframe_insert('location', frame=800)
 
 # ---------------------------------------------------------------- set + light
@@ -562,7 +567,8 @@ softbox('box_hot', (0.24, -0.42, 0.26), (math.radians(-112), 0, math.radians(25)
 # WHY 2.5 m wide at 0.45 m: the platter is a mirror, and it only reads as a bright disc if the panel
 # fills the whole cone the disc reflects into the lens. At 1.1 m it reflected as one bright square
 # on a black disc, which reads as a hole rather than a platter.
-softbox('box_top', (0.0, 0.02, 0.45), (math.pi, 0, 0), 2.50, 2.50, 0.55, (1.0, 0.99, 0.98))
+softbox('box_top', (0.0, 0.02, 0.75), (math.pi, 0, 0), 1.70, 1.70, 0.55, (1.0, 0.99, 0.98))
+softbox('box_rim', (-0.24, 0.10, 0.075), (math.radians(96), 0, math.radians(-30)), 0.26, 0.09, 0.35, (1.0, 0.99, 0.97))
 
 # ---------------------------------------------------------------- cameras
 def make_cam(name, loc, target, lens=85):
@@ -613,13 +619,13 @@ SHOTS = [
     ('s01_sealed',      1,   81, -30,  42,  50, 'case',         0.90),
     ('s02_interior',   82,  165, -38,  40,  55, 'platter_arm',  0.92),
     ('s03_platter',   166,  249, -12,  74,  55, 'platter',      0.72),
-    ('s04_side',      250,  333, -20,   6, 100, 'arm_slider',   0.72),
+    ('s04_side',      250,  333, 350,   5,  85, 'arm_slider',   0.85),
     # WHY these three sit at 90 degrees to the arm axis and low: the arm tip is directly above the
     # slider, so any camera steeper than about 15 degrees sees the arm plate instead of the gap.
-    ('s05_slider',    334,  405,  64,  10, 100, 'slider',       0.30),
-    ('s06_macro',     406,  459,  52,   7, 135, 'slider_hair',  0.34),
-    ('s07_coil',      460,  550, -146, 30,  65, 'arm_coil',     0.70),
-    ('s08_contact',   551,  649,  74,  11, 110, 'slider',       0.26),
+    ('s05_slider',    334,  405, 334,  16, 100, 'slider',       0.19),
+    ('s06_macro',     406,  459, 340,   9, 135, 'slider_hair',  0.45),
+    ('s07_coil',      460,  550,  60,  45,  85, 'arm_coil',     0.55),
+    ('s08_contact',   551,  649, 330,  12, 110, 'slider',       0.28),
     ('s09_settle',    650,  800, -40,  38,  55, 'platter_arm',  0.90),
 ]
 
@@ -685,6 +691,11 @@ for _nm, _f0, _f1, _az, _el, _lens, _kind, _want in SHOTS:
     sc.frame_set(_f0)
     _objs = _fit_objs(_kind)
     _d = fit_cam(bpy.data.objects[_nm], _objs, _want)
+    _cl = bpy.data.objects[_nm].matrix_world.translation
+    if _kind in ('slider', 'slider_hair'):
+        _in = abs(_cl.x) < CASE_X / 2 - WALL and abs(_cl.y) < CASE_Y / 2 - WALL and _cl.z > PLAT_TOP + 0.001
+        print('CAMGUARD %s inside=%s loc=%s' % (_nm, _in, tuple(round(v, 4) for v in _cl)))
+        _require(_in, 'macro camera for %s is outside the case or below the platter' % _nm)
     print('CAMFIT %s dist=%.5f want=%.2f' % (_nm, _d, _want))
 
 for _nm, _f0, _f1, _az, _el, _lens, _kind, _want in SHOTS:
