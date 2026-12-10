@@ -112,10 +112,23 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           cd lookdev && zip -q ../hdd-stills-${{ github.run_id }}.zip *.png && cd ..
-          gh release create "stills-${{ github.run_id }}" hdd-stills-${{ github.run_id }}.zip \
-            --title "hdd stills run ${{ github.run_id }}" \
-            --notes "Lookdev stills for the hard drive film, frames ${{ github.event.inputs.frames }}." || true
-          gh release view "stills-${{ github.run_id }}" --json assets --jq '.assets[].url'
+          TAG="stills-${{ github.run_id }}"
+          ZIP="hdd-stills-${{ github.run_id }}.zip"
+          # WHY a guard instead of `|| true`: the old `|| true` let a failed create pass silently
+          # and made the next call the line that went red, so the step could not say what had
+          # failed. The guard keeps a re-run (same run id, so the release is already there) from
+          # going red for nothing, and every other failure stops the step on its own error.
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "release $TAG already exists - this is a re-run, not creating it again"
+          else
+            gh release create "$TAG" "$ZIP" \
+              --title "hdd stills run ${{ github.run_id }}" \
+              --notes "Lookdev stills for the hard drive film, frames ${{ github.event.inputs.frames }}."
+          fi
+          # green only if the release really carries the zip, so "the release exists" cannot pass
+          # as "the asset published"
+          gh release view "$TAG" --json assets --jq '.assets[].name' | grep -qx "$ZIP"
+          gh release view "$TAG" --json assets --jq '.assets[].url'
 
   render:
     if: github.event.inputs.mode == 'range'
@@ -243,7 +256,10 @@ jobs:
           # "fatal: not a git repository". That is what broke the publish step of run
           # 48577104058 while the encode itself succeeded. GH_REPO names the repo directly, so
           # the release calls never touch git. The create is not followed by || true: a masked
-          # failure here turns the next call red and hides the real cause.
+          # failure here turns the next call red and hides the real cause. Note the false negative
+          # seen on 2026-12-10: a transient API error can create the release and still return an
+          # error (HTTP 500 with the release present), so a red publish means the asset is
+          # unproven, not that nothing shipped - check the releases page before publishing by hand.
           GH_REPO: ${{ github.repository }}
         run: |
           gh release create "hdd-master-${{ github.run_id }}" segs/hdd_master_silent.mp4 \
