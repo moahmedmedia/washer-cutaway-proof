@@ -250,7 +250,12 @@ M_GLASS = mat('glass', (0.80, 0.90, 0.95), rough=0.05, trans=0.0, alpha=0.10)
 # surface at this roughness only picks up a broad sheen from a point lamp. A clear-coat
 # on top gives a tight specular streak that slides across the surface as it tilts, and
 # that moving streak is what reads as liquid at phone size.
-M_WATER = mat('water', (0.01, 0.15, 0.28), rough=0.02, trans=0.26, ior=1.33, coat=0.85)
+# WHY the coat came down and the roughness came up: at rough 0.02 with a 0.85 coat the surface
+# was a mirror, and what it mirrored was the white drum back directly behind it, so the water
+# rendered as the same grey as the drum and disappeared. A little roughness and a weaker coat let
+# the water's own colour through, so it separates from the drum back and the waterline has an
+# edge. The saturated base is what reads as water at phone size; the sheen is what reads as wet.
+M_WATER = mat('water', (0.02, 0.20, 0.34), rough=0.06, trans=0.12, ior=1.33, coat=0.60)
 M_STREAM = mat('stream', (0.55, 0.80, 0.95), rough=0.08, trans=0.0, alpha=0.62)
 M_MOTOR = mat('motor', (0.16, 0.17, 0.19), rough=0.35, metal=0.85)
 M_BELT = mat('belt', (0.07, 0.07, 0.08), rough=0.7)
@@ -570,13 +575,19 @@ for o in [shell, back, boss, lip, pulley, pulley_rim] + baffles + ([] if USE_CLO
     o.matrix_parent_inverse = drum_root.matrix_world.inverted()
 
 # ---------------------------------------------------------------- water
-# WHY a D-shaped volume and not a sheet: the first version of this water was a single
-# zero-thickness arc surface sitting on the drum wall, plus a flat grid 2 mm above the
-# cabinet floor. Neither has a silhouette, so neither reads as a liquid at any sample
-# count in any engine. Water in a front-loader is a mass with a free surface: it fills
-# the bottom of the drum and the surface is the part you see move. So the cross-section
-# here is the region between the drum wall and a free-surface chord, extruded along the
-# drum axis and capped at both ends.
+# WHY a volume and not a sheet: the first version of this water was a single zero-thickness
+# arc surface sitting on the drum wall, plus a flat grid 2 mm above the cabinet floor.
+# Neither has a silhouette, so neither reads as a liquid at any sample count in any engine.
+# Water in a front-loader is a mass with a free surface: it fills the bottom of the drum and
+# the surface is the part you see move. So the cross-section here is the region between the
+# drum wall and a free surface, extruded along the drum axis and capped at both ends.
+#
+# WHY the free surface is an arc and not a chord: a chord is a flat plane, and a flat plane
+# reads as a sheet of glass however much noise sits on it - the silhouette stays a straight
+# line and the waterline against the wall stays one clean curve. A real free surface in a
+# spinning drum is a shallow bowl: it climbs the wall at both ends and dips in the middle, so
+# the water is a crescent whose thickness goes to zero exactly where it meets the wall. That
+# tapered tip is the part the eye reads as liquid, and it is the part noise cannot fake.
 #
 # WHY rotating this about the drum axis is safe: every wall-contact vertex is built at
 # exactly the drum radius, so rotating the volume about the same axis slides those
@@ -585,18 +596,29 @@ for o in [shell, back, boss, lip, pulley, pulley_rim] + baffles + ([] if USE_CLO
 # is the failure the old tilt-and-bob version was working around.
 WATER_R = 0.205
 WATER_DEPTH = 0.075                 # waterline sits this far below the drum centre
+WATER_SAG = 0.022                   # the free surface dips this far below that chord
 def build_water():
     R = WATER_R
     t0 = math.acos(WATER_DEPTH / R)
-    NA = 40                          # segments along the wall arc
-    NC = 26                          # segments across the free surface
-    ys = (-0.150, 0.148)             # front and rear faces of the volume
+    NA = 44                          # segments along the wall arc
+    NC = 30                          # segments across the free surface
+    ys = (-0.148, 0.148)             # front (mouth) and rear faces of the volume
     arc = [(R * math.sin(-t0 + 2 * t0 * i / NA), -R * math.cos(-t0 + 2 * t0 * i / NA))
            for i in range(NA + 1)]
     ax, az = arc[-1]
     bx, bz = arc[0]
-    surf = [(ax + (bx - ax) * (j / NC), az + (bz - az) * (j / NC)) for j in range(1, NC)]
-    loop = arc + surf                # closed D, wall arc then free surface back
+    sag = WATER_SAG
+    x0 = ax
+    _a = (x0 * x0 - sag * sag) / (2.0 * sag)
+    zc = az + _a                     # centre of the free-surface arc, above the water
+    R2 = _a + sag
+    def surf_z(x):
+        return zc - math.sqrt(max(R2 * R2 - x * x, 0.0))
+    surf = []
+    for j in range(1, NC):
+        x = ax + (bx - ax) * (j / float(NC))
+        surf.append((x, surf_z(x)))
+    loop = arc + surf                # closed crescent: wall arc, then the bowl back
     n = len(loop)
     verts, faces = [], []
     for y in ys:
@@ -619,13 +641,17 @@ def build_water():
     vg = ob.vertex_groups.new(name='surf')
     surf_idx = [k * n + i for k in (0, 1) for i in range(NA + 1, n)]
     vg.add(surf_idx, 1.0, 'REPLACE')
+    # the front rim of the free surface is the waterline at the drum mouth: the one place
+    # the water ends in open air rather than against the wall
+    vg_m = ob.vertex_groups.new(name='mouth')
+    vg_m.add([i for i in range(NA + 1, n)], 1.0, 'REPLACE')
     _rt = bpy.data.textures.new('ripple', 'CLOUDS')
-    _rt.noise_scale = 0.038
+    _rt.noise_scale = 0.052
     _rt.noise_depth = 2
     _dm = ob.modifiers.new('disp', 'DISPLACE')
     _dm.texture = _rt
     _dm.texture_coords = 'OBJECT'
-    _dm.strength = 0.019
+    _dm.strength = 0.048
     _dm.mid_level = 0.5
     _dm.vertex_group = 'surf'
     ripple_null = bpy.data.objects.new('ripple_null', None)
@@ -645,30 +671,83 @@ def build_water():
     _sm = ob.modifiers.new('swell', 'DISPLACE')
     _sm.texture = _st
     _sm.texture_coords = 'OBJECT'
-    _sm.strength = 0.024
+    _sm.strength = 0.038
     _sm.mid_level = 0.45
     _sm.vertex_group = 'surf'
     swell_null = bpy.data.objects.new('swell_null', None)
     bpy.context.collection.objects.link(swell_null)
     swell_null.location = (DC.x, DC.y, DC.z)
     _sm.texture_coords_object = swell_null
-    for f, v in ((1, 0.0), (F_END, 2.2)):
+    for f, v in ((1, 0.0), (F_END, 3.0)):
         swell_null.location = (DC.x + 0.05 * v, DC.y - 0.09 * v, DC.z + 0.02 * v)
         swell_null.keyframe_insert('location', frame=f)
+    # WHY a third, finer displacement on the front rim only: a clean arc where the surface
+    # ends in open air reads as a cut edge, not as water. This breaks the mouth rim into
+    # beads and notches while the wall contact at the sides is untouched, so the water
+    # still ends exactly on the wall.
+    _mt = bpy.data.textures.new('mouthbreak', 'CLOUDS')
+    _mt.noise_scale = 0.021
+    _mt.noise_depth = 2
+    _mm = ob.modifiers.new('mouthbreak', 'DISPLACE')
+    _mm.texture = _mt
+    _mm.texture_coords = 'OBJECT'
+    _mm.strength = 0.018
+    _mm.mid_level = 0.42
+    _mm.vertex_group = 'mouth'
+    mouth_null = bpy.data.objects.new('mouth_null', None)
+    bpy.context.collection.objects.link(mouth_null)
+    mouth_null.location = (DC.x, DC.y - 0.148, DC.z)
+    _mm.texture_coords_object = mouth_null
+    for f, v in ((1, 0.0), (F_END, 3.4)):
+        mouth_null.location = (DC.x + v * 0.026, DC.y - 0.148, DC.z + v * 0.011)
+        mouth_null.keyframe_insert('location', frame=f)
     return finish(ob, 0.0, smooth=True)
 
 water = build_water()
 
+# WHY beads on the mouth lip: a breaking waterline is not only a shape in the surface, it is
+# water letting go of the lip. Five beads on a staggered cycle sit on the front rim and drop
+# away, which is what makes the mouth read as wet rather than as a window onto a shape.
+for i in range(5):
+    bpy.ops.mesh.primitive_uv_sphere_add(radius=0.0042 + 0.0011 * (i % 3), segments=10,
+                                        ring_count=6,
+                                        location=(DC.x - 0.12 + 0.06 * i, -0.150, WATER_Z))
+    b = bpy.context.object
+    b.name = 'lipbead%d' % i
+    b.data.materials.append(M_STREAM)
+    _period, _phase = 12.0, i * 12.0 / 5.0
+    _k = 0
+    while True:
+        f0 = 92 + _phase + _k * _period
+        if f0 > F_END:
+            break
+        for f, t in ((f0, 0.0), (f0 + 5, 0.55), (f0 + 9, 1.0)):
+            if f > F_END:
+                continue
+            b.location = (DC.x - 0.12 + 0.06 * i, -0.150 - 0.030 * t, WATER_Z - 0.055 * t * t)
+            b.keyframe_insert('location', frame=f)
+            _sc = 1.0 if 0 < t < 1.0 else 0.001
+            b.scale = (_sc, _sc, _sc)
+            b.keyframe_insert('scale', frame=f)
+        _k += 1
+
 # ---- water motion -------------------------------------------------------
-# The surface tilts and rides up the wall, and the whole mass lags the drum. Periods
-# are whole fractions of the clip so frame 240 lands back on frame 1 and the clip loops.
+# WHY the tilt has a constant part as well as an oscillating part: the drum drags the water
+# up the wall it is lifting, so the crescent leans on that side for the whole clip, and the
+# two sines are the slosh around that lean. Before this the tilt averaged zero, so the water
+# rocked about the bottom of the drum and never climbed anything - the waterline stayed a
+# clean horizontal curve, which is exactly what made it read as a sheet rather than a mass.
+# The drum turns 8 times over the clip in -Y, which lifts the +X wall, and rotation about +Y
+# lowers +X for a positive angle, so the lean is negative in index 1.
+# Periods are whole numbers of cycles over the clip so frame 240 lands back on frame 1.
 for f in range(1, F_END + 1, 4):
     u = (f - 1) / float(F_END - 1)
-    tilt = math.radians(7.0) * math.sin(2 * math.pi * (3.0 * u)) \
-         + math.radians(2.5) * math.sin(2 * math.pi * (7.0 * u) + 0.7)
+    tilt = -math.radians(13.0) \
+         + math.radians(6.0) * math.sin(2 * math.pi * (3.0 * u)) \
+         + math.radians(2.2) * math.sin(2 * math.pi * (7.0 * u) + 0.7)
     water.rotation_euler = (0.0, tilt, 0.0)
     water.keyframe_insert('rotation_euler', index=1, frame=f)
-    water.location = (DC.x, DC.y, DC.z + 0.0016 * math.sin(2 * math.pi * (5.0 * u)))
+    water.location = (DC.x, DC.y, DC.z + 0.0018 * math.sin(2 * math.pi * (5.0 * u)))
     water.keyframe_insert('location', frame=f)
 
 # WHY droplets as well as the jet: a bevel curve alone reads as a rod. Eight drops
@@ -816,8 +895,8 @@ pf.data.use_shadow = False
 bpy.ops.object.light_add(type='POINT', location=(DC.x - 0.04, DC.y - 0.06, DC.z + 0.165))
 pg = bpy.context.object
 pg.name = 'water_glint'
-pg.data.energy = 3.5
-pg.data.shadow_soft_size = 0.02
+pg.data.energy = 7.0
+pg.data.shadow_soft_size = 0.11
 pg.data.use_shadow = False
 
 # ---------------------------------------------------------------- floor
