@@ -56,8 +56,19 @@ jobs:
             xvfb libgl1 libegl1 libglx0 libgl1-mesa-dri libglx-mesa0 libegl-mesa0 \
             libgles2 libsm6 libice6 libxkbcommon0 libxrandr2 libxinerama1 libxcursor1 \
             libxi6 libxxf86vm1 libxfixes3 libxrender1 libgomp1 ffmpeg
-          curl -sSL -o /tmp/blender.tar.xz \
-            https://download.blender.org/release/Blender4.2/blender-4.2.9-linux-x64.tar.xz
+          # WHY a retry loop: on 12 Dec one chunk got a truncated tarball ("xz: File format not
+          # recognized"), failed the whole run at install time, and the encode had one segment short.
+          for i in 1 2 3 4 5; do
+            if curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 \
+                 -o /tmp/blender.tar.xz \
+                 https://download.blender.org/release/Blender4.2/blender-4.2.9-linux-x64.tar.xz \
+               && xz -t /tmp/blender.tar.xz; then
+              echo "blender tarball ok on attempt $i"
+              break
+            fi
+            echo "attempt $i failed, retrying"; rm -f /tmp/blender.tar.xz; sleep 10
+          done
+          xz -t /tmp/blender.tar.xz
           sudo tar -xf /tmp/blender.tar.xz -C /opt
           echo "/opt/blender-4.2.9-linux-x64" >> "$GITHUB_PATH"
           test -x /opt/blender-4.2.9-linux-x64/blender
