@@ -19,7 +19,7 @@ ap.add_argument('--shadow', type=int, default=2)
 A = ap.parse_args(sys.argv[sys.argv.index('--') + 1:] if '--' in sys.argv else [])
 F_END = 720
 TEETH = 18
-R_TIP, R_ROOT = 0.0262, 0.0218      # ratchet ring: tooth tips and roots
+R_TIP, R_ROOT = 0.0262, 0.0198      # ratchet ring: tooth tips and roots
 HUB_R, HUB_H = 0.0320, 0.0420
 Y0, Y1 = -HUB_H / 2, HUB_H / 2
 
@@ -181,7 +181,19 @@ for f in range(1, F_END + 1, 2):
         phase = (f - 1) / (F_END - 1)
         # one ratchet cycle per tooth, and the two pawls are half a tooth apart
         cyc = (phase * TEETH * TURNS + i * 0.5) % 1.0
-        swing = math.radians(26.0) * (0.5 - 0.5 * math.cos(2 * math.pi * min(cyc / 0.72, 1.0)))
+        # WHY the swing is 32 degrees and shaped as a sawtooth: the claw only clears a tooth if its
+        # tip travels further along the ring than one tooth pitch. At 18 teeth and a 0.024 m tip
+        # radius that pitch is 8.4 mm, and the real engagement angle moved the tip 4.4 mm - it could
+        # not get over a tooth at all, which is why the engagement never read from any camera and
+        # five framings in a row looked wrong. 32 degrees moves the tip about 12 mm - one and a half
+        # teeth' worth - so it rides up over a tooth and snaps down into the next one. Ride up over
+        # rest for the remainder.
+        if cyc < 0.62:
+            swing = math.radians(32.0) * (cyc / 0.62)
+        elif cyc < 0.78:
+            swing = math.radians(32.0) * (1.0 - (cyc - 0.62) / 0.16)
+        else:
+            swing = 0.0
         piv.rotation_euler = (0, base - swing, 0)
         piv.keyframe_insert('rotation_euler', index=1, frame=f)
 
@@ -205,7 +217,7 @@ area('fill', (0.25, -0.30, -0.35), (0, 0, 0), 0.9, 40, (0.9, 0.95, 1.0))
 # WHY lights inside the hub: the cut hub is a closed metal box, and every light in the set is
 # outside it, so without these the cavity renders black. At these distances the falloff is brutal -
 # a point light 10 mm from the pawl needs hundredths of a watt, not watts.
-for loc, en in [((0.012, -0.012, 0.014), 0.040), ((-0.012, 0.006, -0.004), 0.020)]:
+for loc, en in [((0.012, -0.012, 0.014), 0.040), ((-0.012, 0.006, -0.004), 0.020), ((0.000, -0.014, 0.027), 0.030)]:
     bpy.ops.object.light_add(type='POINT', location=loc)
     _L = bpy.context.object
     _L.name = 'inner_light'
@@ -220,10 +232,10 @@ wd.node_tree.nodes['Background'].inputs['Strength'].default_value = 0.6
 # ---------------------------------------------------------------- camera (one, fixed)
 # WHY clip_start 1 mm: the camera sits inside the cut hub, centimetres from the pawl, and
 # Blender's default near plane of 100 mm clips everything in front of it to black.
-cam_d = bpy.data.cameras.new('cam'); cam_d.lens = 55; cam_d.clip_start = 0.001; cam_d.clip_end = 5.0
+cam_d = bpy.data.cameras.new('cam'); cam_d.lens = 50; cam_d.clip_start = 0.001; cam_d.clip_end = 5.0
 cam = link(bpy.data.objects.new('cam', cam_d))
-cam.location = (0.020, -0.030, 0.014)
-tgt = link(bpy.data.objects.new('cam_tgt', None)); tgt.location = (0.000, 0.000, 0.0210)
+cam.location = (0.014, -0.026, 0.014)
+tgt = link(bpy.data.objects.new('cam_tgt', None)); tgt.location = (0.000, 0.000, 0.0225)
 c = cam.constraints.new('TRACK_TO'); c.target = tgt; c.track_axis = 'TRACK_NEGATIVE_Z'; c.up_axis = 'UP_Y'
 sc.camera = cam
 cam_d.dof.use_dof = True
