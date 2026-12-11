@@ -19,7 +19,7 @@ ap.add_argument('--shadow', type=int, default=2)
 A = ap.parse_args(sys.argv[sys.argv.index('--') + 1:] if '--' in sys.argv else [])
 F_END = 720
 TEETH = 18
-R_TIP, R_ROOT = 0.0260, 0.0232      # ratchet ring: tooth tips and roots
+R_TIP, R_ROOT = 0.0262, 0.0218      # ratchet ring: tooth tips and roots
 HUB_R, HUB_H = 0.0320, 0.0420
 Y0, Y1 = -HUB_H / 2, HUB_H / 2
 
@@ -138,7 +138,7 @@ pawl_objs, spring_objs, PAWL_ANG = [], [], []
 for i in range(PAWLS):
     # WHY the pawls sit at +50 and -130 degrees: that is just outside the opening, so the camera
     # looks along the cut edge and sees the pawl against the teeth instead of the driver's flank.
-    ang = math.radians(60.0) + i * math.pi
+    ang = math.radians(90.0) + i * math.pi
     px, pz = 0.0145 * math.cos(ang), 0.0145 * math.sin(ang)
     # pawl: a small lever pivoting on a pin, tip reaching out to the ring
     piv = link(bpy.data.objects.new('pawl_pin%d' % i, None)); piv.location = (px, 0.002, pz)
@@ -202,15 +202,28 @@ area('key', (0.55, -0.55, 0.55), (0, 0, 0), 0.7, 90, (1.0, 0.97, 0.92))
 area('rim', (-0.5, 0.55, 0.35), (0, 0, 0), 0.8, 70, (0.80, 0.88, 1.0))
 area('fill', (0.25, -0.30, -0.35), (0, 0, 0), 0.9, 40, (0.9, 0.95, 1.0))
 
+# WHY lights inside the hub: the cut hub is a closed metal box, and every light in the set is
+# outside it, so without these the cavity renders black. At these distances the falloff is brutal -
+# a point light 10 mm from the pawl needs hundredths of a watt, not watts.
+for loc, en in [((0.012, -0.012, 0.014), 0.040), ((-0.012, 0.006, -0.004), 0.020)]:
+    bpy.ops.object.light_add(type='POINT', location=loc)
+    _L = bpy.context.object
+    _L.name = 'inner_light'
+    _L.data.energy = en
+    _L.data.shadow_soft_size = 0.004
+    _L.data.use_shadow = False
+
 wd = bpy.data.worlds.new('W'); sc.world = wd; wd.use_nodes = True
 wd.node_tree.nodes['Background'].inputs['Color'].default_value = (0.03, 0.033, 0.04, 1)
 wd.node_tree.nodes['Background'].inputs['Strength'].default_value = 0.6
 
 # ---------------------------------------------------------------- camera (one, fixed)
-cam_d = bpy.data.cameras.new('cam'); cam_d.lens = 50
+# WHY clip_start 1 mm: the camera sits inside the cut hub, centimetres from the pawl, and
+# Blender's default near plane of 100 mm clips everything in front of it to black.
+cam_d = bpy.data.cameras.new('cam'); cam_d.lens = 55; cam_d.clip_start = 0.001; cam_d.clip_end = 5.0
 cam = link(bpy.data.objects.new('cam', cam_d))
-cam.location = (0.062, -0.078, 0.068)
-tgt = link(bpy.data.objects.new('cam_tgt', None)); tgt.location = (0.012, 0.0, 0.020)
+cam.location = (0.020, -0.030, 0.014)
+tgt = link(bpy.data.objects.new('cam_tgt', None)); tgt.location = (0.000, 0.000, 0.0210)
 c = cam.constraints.new('TRACK_TO'); c.target = tgt; c.track_axis = 'TRACK_NEGATIVE_Z'; c.up_axis = 'UP_Y'
 sc.camera = cam
 cam_d.dof.use_dof = True
