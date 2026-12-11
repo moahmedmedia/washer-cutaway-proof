@@ -12,6 +12,7 @@ ap.add_argument('--end', type=int, default=720)
 ap.add_argument('--stills', default='')
 ap.add_argument('--build-only', type=int, default=0)
 ap.add_argument('--out', default='/tmp/mf_')
+ap.add_argument('--shadow', type=int, default=2)   # accepted for the existing workflow; EEVEE Next has no switch for it
 A = ap.parse_args(sys.argv[sys.argv.index('--') + 1:] if '--' in sys.argv else [])
 F_END = 720
 NTOOTH = 18                      # tooth count of the full ring the arc is cut from (in the model, never on screen)
@@ -214,5 +215,9 @@ if A.stills:
         sc.frame_set(fr); sc.render.filepath = A.out + '%04d' % fr
         bpy.ops.render.render(write_still=True); print('STILL %d' % fr)
 else:
+    # WHY the range comes from --start/--end: the workflow renders the film in eight chunks in
+    # parallel, and every chunk must render only its own frames or the encode sees duplicates.
+    sc.frame_start, sc.frame_end = A.start, A.end
     sc.render.filepath = A.out + '####'
+    print('RANGE %d-%d' % (sc.frame_start, sc.frame_end))
     bpy.ops.render.render(animation=True)
