@@ -12,7 +12,8 @@ ap.add_argument('--end', type=int, default=720)
 ap.add_argument('--stills', default='')
 ap.add_argument('--build-only', type=int, default=0)
 ap.add_argument('--out', default='/tmp/mf_')
-ap.add_argument('--shadow', type=int, default=2)   # accepted for the existing workflow; EEVEE Next has no switch for it
+ap.add_argument('--shadow', type=int, default=2)
+ap.add_argument('--proxy', type=int, default=0)   # motion-measurement pass: no DOF, no raytracing   # accepted for the existing workflow; EEVEE Next has no switch for it
 A = ap.parse_args(sys.argv[sys.argv.index('--') + 1:] if '--' in sys.argv else [])
 F_END = 720
 NTOOTH = 18                      # tooth count of the full ring the arc is cut from (in the model, never on screen)
@@ -22,7 +23,7 @@ R_TIP = R_IN - TOOTH_H
 R_OUT = 0.0880
 DEPTH = 0.0090
 SEAT_FRAC = 0.12
-ARC_TEETH = 4
+ARC_TEETH = 8
 A0 = -PITCH
 PIV_R = 0.0300
 CLAW_LEN = R_TIP - PIV_R + 0.0002
@@ -107,35 +108,40 @@ cu.materials.append(M_SPRING)
 # Beat 1 the catch: claw snaps into a seat at frame 266 (line 4 starts 11.081 s).
 # Beat 2 the slip: claw starts riding the ramp at frame 379 (line 5 starts 15.794 s).
 def s_of(f):
-    if f <= 180:                                   # two full clicks to establish the rhythm
-        p = (f - 1) % 90
-        return 0.0 if p < 84 else (p - 84) / 6.0
-    if f <= 260:                                   # ride up
-        return (f - 180) / 80.0
+    """Claw lag behind the ring, in pitches. 0 = seated and gripping."""
+    if f <= 200:                                   # quick clicks while the claw is introduced
+        p = (f - 1) % 45
+        if p < 20: return p / 20.0
+        if p < 25: return 1.0 - (p - 20) / 5.0
+        return 0.0
+    if f <= 260:                                   # wind up to the catch
+        return (f - 200) / 60.0
     if f <= 266:                                   # snap into the seat - the catch
         return 1.0 - (f - 260) / 6.0
-    if f <= 372:                                   # seated and pressing
+    if f <= 372:                                   # gripping: pressed on the seat
         return 0.0
     if f <= 379:
         return 0.0
-    if f <= 440:                                   # ride up - the slip starts here
-        return (f - 379) / 61.0
-    if f <= 446:
-        return 1.0 - (f - 440) / 6.0
-    p = (f - 446) % 90
-    return 0.0 if p < 84 else (p - 84) / 6.0
+    if f <= 434:                                   # the slip: rides up and over
+        return (f - 379) / 55.0
+    if f <= 440:                                   # snaps into the next seat
+        return 1.0 - (f - 434) / 6.0
+    p = (f - 440) % 45
+    if p < 20: return p / 20.0
+    if p < 25: return 1.0 - (p - 20) / 5.0
+    return 0.0
 
 for f in range(1, F_END + 1):
     s = s_of(f)
-    if 266 < f < 372:                              # held under load: a slow press, never dead still
-        s = 0.012 * (0.5 - 0.5 * math.cos((f - 266) / 106.0 * 2 * math.pi))
+    if 266 < f < 372:                              # under load: two slow presses, never dead still
+        s = -0.030 * (0.5 - 0.5 * math.cos((f - 266) / 53.0 * 2 * math.pi))
     piv.rotation_euler = (0, -PITCH * s, 0)
     piv.keyframe_insert('rotation_euler', index=1, frame=f)
 # The ring creeps a fraction of one pitch, in the direction that presses the claw into its seat.
 # WHY not a full turn: the seat face must still be under the claw at frame 266 and at frame 379,
 # otherwise the catch and the slip land on a ramp and the two beats look identical.
 for f in range(1, F_END + 1, 6):
-    ring.rotation_euler = (0, -PITCH * 0.15 * (f - 1) / (F_END - 1), 0)
+    ring.rotation_euler = (0, -PITCH * 0.30 * (f - 1) / (F_END - 1), 0)
     ring.keyframe_insert('rotation_euler', index=1, frame=f)
 
 # ---------------------------------------------------------------- set + light
@@ -160,15 +166,17 @@ wd.node_tree.nodes['Background'].inputs['Strength'].default_value = 0.5
 # ---------------------------------------------------------------- nine shots, one cutaway
 # (start, end, cam start, cam end, target, lens). First cut by frame 72; every shot moves.
 SHOTS = [
-    (1,   72,  (0.048, -0.235, 0.012), (0.044, -0.225, 0.014), (0.062, 0.0, 0.008), 60.0),
-    (73,  153, (0.032, -0.132, 0.072), (0.036, -0.126, 0.068), (0.062, 0.0, 0.004), 70.0),
-    (154, 234, (0.040, -0.128, -0.062), (0.044, -0.122, -0.058), (0.062, 0.0, 0.002), 70.0),
-    (235, 315, (0.058, -0.177, 0.004), (0.056, -0.170, 0.005), (0.058, 0.0, 0.004), 85.0),
-    (316, 396, (0.044, -0.142, 0.012), (0.041, -0.134, 0.010), (0.064, 0.0, 0.006), 85.0),
-    (397, 477, (0.050, -0.150, 0.006), (0.047, -0.143, 0.007), (0.064, 0.0, 0.008), 80.0),
-    (478, 558, (0.024, -0.105, -0.016), (0.027, -0.099, -0.014), (0.038, 0.0, -0.006), 90.0),
-    (559, 639, (0.008, -0.152, 0.004), (0.012, -0.145, 0.005), (0.062, 0.0, 0.004), 75.0),
-    (640, 720, (0.046, -0.255, 0.020), (0.042, -0.245, 0.018), (0.062, 0.0, 0.006), 60.0),
+    (1,   65,  (0.048, -0.235, -0.020), (0.048, -0.225, 0.030), (0.062, 0.0, 0.008), 60.0),
+    (66,  130, (0.032, -0.132, 0.048), (0.032, -0.126, 0.096), (0.062, 0.0, 0.004), 70.0),
+    (131, 195, (0.040, -0.128, -0.088), (0.040, -0.122, -0.036), (0.062, 0.0, 0.002), 70.0),
+    (196, 260, (0.058, -0.177, -0.026), (0.058, -0.170, 0.024), (0.058, 0.0, 0.004), 85.0),
+    (261, 325, (0.058, -0.177, -0.022), (0.058, -0.168, 0.028), (0.060, 0.0, 0.004), 85.0),
+    (326, 390, (0.044, -0.142, -0.012), (0.044, -0.134, 0.038), (0.064, 0.0, 0.006), 85.0),
+    (391, 455, (0.050, -0.150, -0.016), (0.050, -0.140, 0.034), (0.064, 0.0, 0.008), 80.0),
+    (456, 520, (0.024, -0.105, -0.038), (0.024, -0.098, 0.006), (0.038, 0.0, -0.006), 90.0),
+    (521, 585, (0.008, -0.152, -0.024), (0.008, -0.142, 0.026), (0.062, 0.0, 0.004), 75.0),
+    (586, 650, (0.078, -0.145, -0.046), (0.078, -0.136, 0.002), (0.062, 0.0, 0.008), 85.0),
+    (651, 720, (0.046, -0.255, -0.024), (0.046, -0.236, 0.028), (0.062, 0.0, 0.006), 60.0),
 ]
 cam_d = bpy.data.cameras.new('cam'); cam_d.clip_start = 0.001; cam_d.clip_end = 5.0
 cam = link(bpy.data.objects.new('cam', cam_d))
@@ -179,6 +187,8 @@ sc.camera = cam
 cam_d.dof.use_dof = True
 cam_d.dof.focus_object = tgt
 cam_d.dof.aperture_fstop = 6.3
+if A.proxy:
+    cam_d.dof.use_dof = False
 for (s0, s1, p0, p1, tg, lens) in SHOTS:
     for fr, pos in ((s0, p0), (s1, p1)):
         cam.location = pos
@@ -203,6 +213,11 @@ try:
 except Exception:
     sc.render.engine = 'BLENDER_EEVEE'
 sc.eevee.taa_render_samples = A.samples
+if A.proxy:
+    try:
+        sc.eevee.use_raytracing = False
+    except Exception:
+        pass
 sc.view_settings.view_transform = 'AgX'
 sc.view_settings.look = 'AgX - Medium High Contrast'
 
