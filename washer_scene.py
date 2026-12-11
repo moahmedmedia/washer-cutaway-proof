@@ -255,7 +255,7 @@ M_GLASS = mat('glass', (0.80, 0.90, 0.95), rough=0.05, trans=0.0, alpha=0.10)
 # rendered as the same grey as the drum and disappeared. A little roughness and a weaker coat let
 # the water's own colour through, so it separates from the drum back and the waterline has an
 # edge. The saturated base is what reads as water at phone size; the sheen is what reads as wet.
-M_WATER = mat('water', (0.02, 0.20, 0.34), rough=0.06, trans=0.12, ior=1.33, coat=0.60)
+M_WATER = mat('water', (0.01, 0.13, 0.24), rough=0.03, trans=0.10, ior=1.33, coat=0.75)
 M_STREAM = mat('stream', (0.55, 0.80, 0.95), rough=0.08, trans=0.0, alpha=0.62)
 M_MOTOR = mat('motor', (0.16, 0.17, 0.19), rough=0.35, metal=0.85)
 M_BELT = mat('belt', (0.07, 0.07, 0.08), rough=0.7)
@@ -658,8 +658,13 @@ def build_water():
     bpy.context.collection.objects.link(ripple_null)
     ripple_null.location = (DC.x, DC.y, DC.z)
     _dm.texture_coords_object = ripple_null
-    for f, v in ((1, 0.0), (F_END, 5.0)):
-        ripple_null.location = (DC.x + v * 0.035, DC.y, DC.z + v * 0.026)
+    # WHY the travel is a whole number of noise periods: 24 x 0.052 m is exactly 24 periods of
+    # the ripple texture, so frame 240 lands on frame 1 and the clip loops. It is also 5.2 mm of
+    # surface travel per frame, which at 24 fps is the difference between a surface that visibly
+    # moves between consecutive frames and one that is frozen while the drum spins 18.75 degrees
+    # around it. The old 0.175 m over the clip was 0.7 mm per frame: invisible.
+    for f, v in ((1, 0.0), (F_END, 24.0)):
+        ripple_null.location = (DC.x + v * 0.052, DC.y, DC.z + v * 0.036)
         ripple_null.keyframe_insert('location', frame=f)
     # WHY a second, much coarser displacement: the fine ripple breaks up the surface
     # but leaves the waterline against the drum wall a clean curve, which is what reads
@@ -678,8 +683,9 @@ def build_water():
     bpy.context.collection.objects.link(swell_null)
     swell_null.location = (DC.x, DC.y, DC.z)
     _sm.texture_coords_object = swell_null
-    for f, v in ((1, 0.0), (F_END, 3.0)):
-        swell_null.location = (DC.x + 0.05 * v, DC.y - 0.09 * v, DC.z + 0.02 * v)
+    # 5 whole periods of the swell texture (0.24 m) over the clip: 5 mm per frame, and it loops.
+    for f, v in ((1, 0.0), (F_END, 5.0)):
+        swell_null.location = (DC.x + 0.12 * v, DC.y - 0.18 * v, DC.z + 0.04 * v)
         swell_null.keyframe_insert('location', frame=f)
     # WHY a third, finer displacement on the front rim only: a clean arc where the surface
     # ends in open air reads as a cut edge, not as water. This breaks the mouth rim into
@@ -742,7 +748,11 @@ for i in range(5):
 # Periods are whole numbers of cycles over the clip so frame 240 lands back on frame 1.
 for f in range(1, F_END + 1, 4):
     u = (f - 1) / float(F_END - 1)
-    tilt = -math.radians(13.0) \
+    # WHY an 8-cycle term: the drum turns 8 times over the clip, so the slosh the drum drives has
+    # 8 cycles too. At 24 fps that is a visible lean change every frame, where the 3- and 7-cycle
+    # terms moved the surface by a fraction of a degree per frame.
+    tilt = -math.radians(11.0) \
+         + math.radians(4.0) * math.sin(2 * math.pi * (8.0 * u)) \
          + math.radians(6.0) * math.sin(2 * math.pi * (3.0 * u)) \
          + math.radians(2.2) * math.sin(2 * math.pi * (7.0 * u) + 0.7)
     water.rotation_euler = (0.0, tilt, 0.0)
@@ -990,9 +1000,13 @@ SHOTS = [
     # shot from the front-left at 40 to 50 degrees off the bore, so the drum mouth was
     # a sliver and the water inside it could not be seen at all. Looking down the bore
     # is the only framing where the water and the garments are the subject.
+    # WHY this shot moved in to the door: at 1.05 m the water filled a quarter of the bore and
+    # its ripples were about 10 px at phone size, which is below what an eye can read as motion.
+    # The camera now sits 0.12 m in front of the glass and just above the water plane, so the
+    # surface fills most of the frame and the same ripple is three to four times the size.
     dict(name='S3_water', f0=97, f1=144,
-         cam0=(0.12, -1.05, 0.60), cam1=(0.05, -0.78, 0.54),
-         tgt0=(0.00, 0.02, 0.47), tgt1=(0.00, 0.02, 0.44)),
+         cam0=(0.06, -0.62, 0.60), cam1=(0.04, -0.60, 0.585),
+         tgt0=(0.00, 0.02, 0.425), tgt1=(0.00, 0.02, 0.420)),
     dict(name='S4_drive', f0=145, f1=186,
          cam0=(0.52, 1.85, 0.60), cam1=(0.47, 1.70, 0.52),
          tgt0=(0.06, 0.19, 0.34), tgt1=(0.06, 0.19, 0.30)),
