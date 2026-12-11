@@ -1,0 +1,175 @@
+name: render-freewheel
+
+# Film 3, the freewheel: 720 frames at 24 fps, 720x1280, 12 samples, on standard runners with
+# Blender's EEVEE through Mesa software GL under Xvfb. No GPU needed.
+#
+# WHY eight parallel chunks of 90: the channel's own measurement is about 151 minutes of render per
+# 10 seconds at this resolution, so 30 seconds is roughly 7.5 hours of runner time. Eight chunks
+# turn that into about one hour of wall clock, which is the only reason a film can air the next
+# day. The chunks are independent because every animation is keyed in film frames against a
+# constant F_END of 720.
+#
+# WHY the chunks encode at crf 12 and the joined picture gets one crf 18 pass: each chunk starts
+# with an IDR frame, so concatenating crf 18 segments with -c copy leaves eight independent
+# compression-noise fields and every join shows a one-frame step. Measured on film 2: join step
+# 0.920 with per-segment crf 18, 0.381 with this method, against an uncompressed baseline of 0.334.
+# Re-encoding an already-concatenated crf 18 master does not fix it - the noise is baked in by then.
+#
+# A publish step is green only when it has read back what it published, from the view that matters:
+# it names the asset, asserts it by name, prints what the release actually carries when the
+# assertion fails, and then fetches the asset URL with no credentials.
+
+permissions:
+  contents: write
+
+on:
+  workflow_dispatch:
+    inputs:
+      start:
+        description: 'first frame'
+        default: '1'
+      end:
+        description: 'last frame'
+        default: '720'
+      res:
+        description: 'resolution WxH'
+        default: '720x1280'
+      samples:
+        description: 'EEVEE samples'
+        default: '12'
+
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    strategy:
+      fail-fast: false
+      matrix:
+        chunk: [0, 1, 2, 3, 4, 5, 6, 7]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Blender 4.2.9 LTS and headless GL
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            xvfb libgl1 libegl1 libglx0 libgl1-mesa-dri libglx-mesa0 libegl-mesa0 \
+            libgles2 libsm6 libice6 libxkbcommon0 libxrandr2 libxinerama1 libxcursor1 \
+            libxi6 libxxf86vm1 libxfixes3 libxrender1 libgomp1 ffmpeg
+          curl -sSL -o /tmp/blender.tar.xz \
+            https://download.blender.org/release/Blender4.2/blender-4.2.9-linux-x64.tar.xz
+          sudo tar -xf /tmp/blender.tar.xz -C /opt
+          echo "/opt/blender-4.2.9-linux-x64" >> "$GITHUB_PATH"
+          test -x /opt/blender-4.2.9-linux-x64/blender
+
+      - name: Render this chunk
+        run: |
+          START=$(( ${{ matrix.chunk }} * 90 + 1 ))
+          END=$(( START + 89 ))
+          echo "chunk ${{ matrix.chunk }} frames $START-$END"
+          echo "start_utc=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          mkdir -p frames
+          LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1280x1024x24" \
+            blender -b -noaudio --python freewheel_scene.py -- \
+              --res "${{ inputs.res }}" \
+              --samples "${{ inputs.samples }}" \
+              --start $START --end $END \
+              --shadow 2 \
+              --out "$PWD/frames/f_"
+          echo "rendered $(ls frames | wc -l) frames"
+          echo "render_done_utc=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+
+      - name: Encode this chunk
+        run: |
+          START=$(( ${{ matrix.chunk }} * 90 + 1 ))
+          ffmpeg -y -framerate 24 -start_number $START -i frames/f_%04d.png \
+            -c:v libx264 -preset slow -crf 12 -pix_fmt yuv420p \
+            -movflags +faststart seg_${{ matrix.chunk }}.mp4
+          ffprobe -v error -count_frames -show_entries format=duration,size \
+            -show_entries stream=width,height,nb_read_frames \
+            seg_${{ matrix.chunk }}.mp4
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: seg-${{ matrix.chunk }}
+          path: seg_${{ matrix.chunk }}.mp4
+          retention-days: 2
+
+  encode:
+    needs: render
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Install ffmpeg
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg
+          ffmpeg -version | head -1
+
+      - name: Collect the eight segments
+        uses: actions/download-artifact@v4
+        with:
+          pattern: seg-*
+          merge-multiple: true
+          path: segs
+
+      - name: Concatenate and report
+        run: |
+          cd segs
+          ls -la
+          missing=""
+          for i in 0 1 2 3 4 5 6 7; do [ -s "seg_$i.mp4" ] || missing="$missing $i"; done
+          if [ -n "$missing" ]; then
+            echo "::error::missing segment(s):$missing - re-run the failed render chunk(s), then re-run this job"
+            exit 1
+          fi
+          for i in 0 1 2 3 4 5 6 7; do echo "file 'seg_$i.mp4'" >> list.txt; done
+          ffmpeg -y -f concat -safe 0 -i list.txt -c copy joined.mp4
+          ffmpeg -y -i joined.mp4 -c:v libx264 -preset slow -crf 18 -pix_fmt yuv420p \
+            -movflags +faststart freewheel_master.mp4
+          echo "--- report ---"
+          ffprobe -v error -count_frames -show_entries format=duration,size \
+            -show_entries stream=width,height,r_frame_rate,nb_read_frames \
+            freewheel_master.mp4
+          sha256sum freewheel_master.mp4
+          stat -c '%n %s bytes' freewheel_master.mp4
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: freewheel-master
+          path: segs/freewheel_master.mp4
+          retention-days: 30
+
+      - name: Publish the master as a release asset
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          TAG="freewheel-master-${{ github.run_id }}"
+          ASSET="freewheel_master.mp4"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "release $TAG already exists - this is a re-run, not creating it again"
+          else
+            gh release create "$TAG" segs/freewheel_master.mp4 \
+              --title "freewheel master run ${{ github.run_id }}" \
+              --notes "720 frames, 720x1280, 24 fps, silent picture master for film 3."
+          fi
+          gh release view "$TAG" --json assets --jq '.assets[].name' > assets.txt
+          cat assets.txt
+          grep -qx "$ASSET" assets.txt || {
+            echo "::error::release $TAG does not carry $ASSET - assets on it: $(tr '\n' ' ' < assets.txt)"
+            exit 1
+          }
+          DL="https://github.com/${{ github.repository }}/releases/download/$TAG/$ASSET"
+          CODE=""
+          for i in 1 2 3 4 5 6; do
+            CODE=$(curl -s -o /dev/null -w '%{http_code}' -L "$DL")
+            echo "anonymous GET $DL -> $CODE"
+            [ "$CODE" = "200" ] && break
+            sleep 5
+          done
+          test "$CODE" = "200" || {
+            echo "::error::$DL is not publicly readable (HTTP $CODE) - the release is a draft, or the asset is not published"
+            exit 1
+          }
