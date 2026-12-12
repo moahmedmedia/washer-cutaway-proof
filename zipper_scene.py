@@ -91,7 +91,9 @@ def machined(name, color, rough, metal, line_scale=340.0, line_amp=0.020, brush=
     nt.links.new(mix.outputs[0], b.inputs['Roughness'])
     return m
 
-M_TOOTH  = machined('tooth',  (0.74, 0.67, 0.54), 0.40, 1.0, line_scale=520.0, line_amp=0.030)
+# no tool lines on the teeth: at macro distance the wave bump read as thin scratches crossing the
+# face, which the eye takes for a crack. Everything else about the shader is unchanged.
+M_TOOTH  = machined('tooth',  (0.74, 0.67, 0.54), 0.40, 1.0, line_scale=520.0, line_amp=0.0)
 M_HEAD   = machined('head',   (0.86, 0.62, 0.22), 0.26, 1.0, line_scale=420.0, line_amp=0.028)
 M_SLIDER = machined('slider', (0.40, 0.41, 0.44), 0.26, 1.0, line_scale=260.0, line_amp=0.040)
 # the tape is the thing that says 'zipper': a dark woven strip, not black-on-black. It has to
@@ -130,9 +132,15 @@ def extrude(name, poly, thick, mat, bev=0.00045):
         j = (i + 1) % n
         faces.append((i, j, j + n, i + n))
     me = bpy.data.meshes.new(name); me.from_pydata(verts, [], faces); me.validate()
+    import bmesh
+    _bm = bmesh.new(); _bm.from_mesh(me)
+    bmesh.ops.triangulate(_bm, faces=_bm.faces[:], quad_method='BEAUTY', ngon_method='BEAUTY')
+    bmesh.ops.recalc_face_normals(_bm, faces=_bm.faces[:])
+    _bm.to_mesh(me); _bm.free()
     o = link(bpy.data.objects.new(name, me)); o.data.materials.append(mat)
     md = o.modifiers.new('bev', 'BEVEL'); md.width = bev; md.segments = 2
-    md.limit_method = 'ANGLE'; md.angle_limit = math.radians(35); md.harden_normals = True
+    md.limit_method = 'ANGLE'; md.angle_limit = math.radians(35); md.harden_normals = False
+    md.segments = 3
     for p in o.data.polygons:
         p.use_smooth = True
     return o
@@ -165,14 +173,22 @@ def crown(name, poly, thick, mat, bev=0.00045, slices=6, shrink=0.18):
     faces.append(tuple(reversed(rings[0])))
     faces.append(tuple(rings[-1]))
     me = bpy.data.meshes.new(name); me.from_pydata(verts, [], faces); me.validate()
+    import bmesh
+    _bm = bmesh.new(); _bm.from_mesh(me)
+    bmesh.ops.triangulate(_bm, faces=_bm.faces[:], quad_method='BEAUTY', ngon_method='BEAUTY')
+    bmesh.ops.recalc_face_normals(_bm, faces=_bm.faces[:])
+    _bm.to_mesh(me); _bm.free()
     o = link(bpy.data.objects.new(name, me)); o.data.materials.append(mat)
     md = o.modifiers.new('bev', 'BEVEL'); md.width = bev; md.segments = 2
     md.limit_method = 'ANGLE'; md.angle_limit = math.radians(35); md.harden_normals = True
     for pp in o.data.polygons:
         pp.use_smooth = True
+    if NO_BEVEL:
+        o.modifiers.remove(md)
     return o
 
 TEETH, TAPES = [], []
+NO_BEVEL = False
 PROF = profile()
 for k in range(NT):
     xa = (k - (NT - 1) / 2.0) * P
@@ -201,7 +217,9 @@ for k in range(NT):
         hp.location = (TW + HK * 0.55, 0.0, TL + FL * 0.5)
         cp.matrix_parent_inverse.identity()
         # row a comes up from -Z (profile v runs +Z); row b is the same tooth mirrored across Z
-        o.scale = (1.0, 1.0, -zs)
+        # the two rows interlock, so their faces were exactly coplanar in Y and z-fought along
+        # every overlap edge: that was the dashed line. Row b is 1.5% thinner.
+        o.scale = (1.0, 1.0 if zs < 0 else 0.985, -zs)
         o.location = (x, 0.0, zs * Z0)
         o['row'] = row; o['x0'] = x
         TEETH.append(o)
@@ -490,6 +508,27 @@ try:
 except Exception:
     sc.render.engine = 'BLENDER_EEVEE'
 sc.eevee.taa_render_samples = A.samples
+# Millimetre-scale geometry: the default 1 mm shadow texel is a fifth of a macro frame, so shadow
+# edges land as dashes. Give every light a fine shadow map.
+for _l in bpy.data.lights:
+    try:
+        _l.shadow_maximum_resolution = 0.00005
+    except AttributeError:
+        pass
+sc.render.filter_size = 2.4
+# The dashed edge was one shadow ray and two GI rays per sample: a binary shadow test dithers into
+# dashes along any shadow boundary. More rays per sample, and AO/GI distances in millimetres rather
+# than the 200 mm default, which is meaningless on a 5 mm frame.
+sc.eevee.shadow_ray_count = 4
+sc.eevee.shadow_step_count = 12
+sc.eevee.fast_gi_ray_count = 4
+sc.eevee.fast_gi_quality = 1.0
+sc.eevee.fast_gi_distance = 0.002
+sc.eevee.gtao_distance = 0.002
+try:
+    sc.eevee.use_raytracing = False   # the dithered dashed edge was the ray-traced term at 12 samples
+except AttributeError:
+    pass        # wider reconstruction filter: the 0.05 mm bevel was aliasing into dashes
 if A.proxy:
     try:
         sc.eevee.use_raytracing = False
